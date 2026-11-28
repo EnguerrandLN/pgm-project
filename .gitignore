@@ -1,0 +1,32 @@
+# Secrets
+.env
+
+# Data: the database holds identifiers of real players, never commit it
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Model outputs
+results/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.nbi
+*.nbc
+.pytest_cache/
+
+# Logs
+crawler.log*
+
+# LaTeX build files
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz

@@ -1,0 +1,110 @@
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath,amssymb}
+\usepackage[T1]{fontenc}
+\usepackage{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,arrows.meta,backgrounds,calc,shapes.geometric}
+
+\definecolor{hid}{RGB}{255,255,255}
+\definecolor{obs}{RGB}{255,235,150}
+\definecolor{timec}{RGB}{30,90,200}
+\definecolor{notec}{RGB}{200,60,40}
+\definecolor{notev}{RGB}{40,140,60}
+\definecolor{noteo}{RGB}{220,120,20}
+\definecolor{notep}{RGB}{140,60,170}
+
+\begin{document}
+\begin{tikzpicture}[
+  x=1cm, y=1cm,
+  var/.style={ellipse, draw, thick, minimum width=1.9cm, minimum height=0.95cm, inner sep=1pt, font=\small, align=center},
+  hidden/.style={var, fill=hid},
+  observed/.style={var, fill=obs},
+  det/.style={var, double, double distance=1.3pt, fill=white},
+  edge/.style={-{Latex[length=2.6mm]}, thick},
+  tedge/.style={-{Latex[length=2.6mm]}, very thick, timec},
+  note/.style={font=\scriptsize, align=left, inner sep=1pt},
+  plate/.style={draw, thick, rounded corners=4pt}
+]
+
+\node[hidden] (Sp) at (0.8, 7.0) {Skill\\[-1pt]$S_{i,k-1}$};
+\node[hidden] (S)  at (4.2, 7.0) {Skill\\[-1pt]$S_{i,k}$};
+\node[observed] (LP) at (4.2, 9.0) {Rank / LP\\[-1pt]$L_{i,k}$};
+
+\node[hidden] (Zp) at (0.8, 4.6) {Form\\[-1pt]$Z_{i,k-1}$};
+\node[hidden] (Z)  at (4.2, 4.6) {Form\\[-1pt]$Z_{i,k}$};
+\node[observed] (R) at (1.6, 2.9) {Last result\\[-1pt]$R_{i,k-1}$};
+\node[observed] (G) at (4.2, 2.9) {Break\\[-1pt]$G_{i,k}$};
+
+\node[observed] (C) at (0.8, 0.8) {Champion\\[-1pt]$C_{i,n}$};
+\node[observed] (N) at (3.0, -0.6) {\# games\\[-1pt]$N_{i,c}$};
+\node[det] (M) at (4.2, 0.8) {Mastery\\[-1pt]$M_{i,n}$};
+
+\node[det] (P) at (7.2, 4.6) {Player\\[-1pt]$P_{i,n}$};
+
+\draw[tedge] (Sp) -- node[above, font=\scriptsize, black] {drift} (S);
+\draw[tedge] (Zp) -- node[above, font=\scriptsize, black] {transition} (Z);
+\draw[edge] (S) -- (LP);
+\draw[edge] (R) -- (Z);
+\draw[edge] (G) -- (Z);
+\draw[edge] (C) -- (M);
+\draw[edge] (N) -- (M);
+\draw[edge] (C) -- (N);
+\draw[edge] (S) -- (P);
+\draw[edge] (Z) -- (P);
+\draw[edge] (M) -- (P);
+
+\node[note, text=noteo, anchor=west] at (5.35, 9.0) {noisy measurement of skill\\(snapshot of the day before)};
+\node[note, text=timec, anchor=west] at (-0.2, 8.15) {$S_{i,k} = S_{i,k-1} + \text{noise}$};
+\node[note, text=timec, anchor=west] at (-0.2, 5.65) {2 hidden states:\\normal / tilted};
+\node[note, text=notev, anchor=north] at (1.6, 2.25) {win or loss of the\\previous game};
+\node[note, text=notev, anchor=north] at (4.2, 2.25) {time since the\\previous game};
+\node[note, text=notec, anchor=west] at (4.15, -0.75) {\# games already played\\with this champion};
+\node[note, text=black, anchor=south west] at (6.5, 5.25) {$P = S - \delta\,Z + M$};
+
+\begin{scope}[on background layer]
+  \coordinate (pr) at (8.55, 4.6);
+  \node[plate, fit=(Sp) (S) (LP) (Zp) (Z) (R) (G) (C) (N) (M) (P) (pr), inner xsep=14pt, inner ysep=26pt] (plate) {};
+\end{scope}
+\node[font=\small\bfseries, anchor=north east] at (plate.north east) {repeated for the 5 players of each team};
+\node[font=\scriptsize, anchor=south east, text=timec] at (plate.south east) {blue arrows: link with the previous game $k-1$ of player $i$};
+
+\node[det] (TB) at (11.5, 4.6) {Blue team\\[-1pt]$T^B_n$};
+\node[det] (TR) at (11.5, 2.0) {Red team\\[-1pt]$T^R_n$};
+\node[observed] (PK) at (11.5, 9.0) {Picks\\[-1pt](10 champions)};
+\node[det] (D) at (11.5, 7.0) {Draft score\\[-1pt]$D_n$};
+\node[observed, minimum width=2.1cm] (Y) at (14.5, 4.6) {\textbf{Win}\\[-1pt]$Y_n$};
+
+\draw[edge] (P) -- node[above, font=\scriptsize] {sum} (TB);
+\draw[edge] (PK) -- (D);
+\draw[edge] (TB) -- (Y);
+\draw[edge] (TR) -- (Y);
+\draw[edge] (D) -- (Y);
+\node[font=\small] (dots) at (10.3, 0.9) {$\cdots$};
+\draw[edge, dashed] (dots) -- (TR);
+\node[note, anchor=north] at (10.3, 0.6) {same block for\\the 5 red players};
+
+\node[note, text=notep, anchor=north west] at (13.9, 3.95) {$P(Y_n = 1) = \sigma\big(T^B_n - T^R_n + D_n\big)$};
+\node[note, text=notec, anchor=south west] at (12.65, 7.15) {champion at its role,\\lane matchups};
+
+\begin{scope}[shift={(12.9, 0.75)}]
+  \node[draw, rounded corners=3pt, dashed, inner sep=5pt, font=\scriptsize, align=left, text width=4.5cm, anchor=north west] at (0, 0.8) {%
+    \textbf{Baselines to beat}\\[2pt]
+    1. draft only: $Y$ from $D_n$ alone\\
+    2. tilt rule: $Z$ replaced by the observed\\\hspace*{0.9em}flag ``3 losses in a row''\\
+    3. static model: $S$ = rank / LP,\\\hspace*{0.9em}no link with game $k-1$};
+\end{scope}
+
+\begin{scope}[shift={(-0.4, -2.75)}]
+  \node[hidden, minimum width=0.9cm, minimum height=0.5cm] at (0, 0) {};
+  \node[note, anchor=west] at (0.6, 0) {hidden};
+  \node[observed, minimum width=0.9cm, minimum height=0.5cm] at (2.2, 0) {};
+  \node[note, anchor=west] at (2.8, 0) {observed};
+  \node[det, minimum width=0.9cm, minimum height=0.5cm] at (4.6, 0) {};
+  \node[note, anchor=west] at (5.2, 0) {computed (deterministic)};
+  \draw[tedge] (8.0, 0) -- (8.9, 0);
+  \node[note, anchor=west] at (9.0, 0) {from the previous game};
+\end{scope}
+
+\end{tikzpicture}
+\end{document}
