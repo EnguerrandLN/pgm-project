@@ -81,6 +81,25 @@ CREATE TABLE IF NOT EXISTS raw_matches (
     FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS mastery_snapshots (
+    puuid           TEXT    NOT NULL,
+    fetched_at      INTEGER NOT NULL,
+    source          TEXT    NOT NULL,
+    n_champions     INTEGER,
+    json_zlib       BLOB,
+    PRIMARY KEY (puuid, fetched_at)
+);
+
+CREATE TABLE IF NOT EXISTS champion_mastery (
+    puuid           TEXT    NOT NULL,
+    fetched_at      INTEGER NOT NULL,
+    champion_id     INTEGER NOT NULL,
+    points          INTEGER NOT NULL,
+    level           INTEGER,
+    last_play_time  INTEGER,
+    PRIMARY KEY (puuid, fetched_at, champion_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_participants_puuid ON participants(puuid);
 CREATE INDEX IF NOT EXISTS idx_matches_start      ON matches(game_start);
 CREATE INDEX IF NOT EXISTS idx_population_next    ON population_players(last_synced_at);
@@ -242,3 +261,39 @@ def get_population_stats(conn: sqlite3.Connection) -> dict[str, int]:
         "SELECT COUNT(*) AS total, COUNT(last_synced_at) AS synced FROM population_players"
     ).fetchone()
     return {"total": row["total"], "synced": row["synced"], "never": row["total"] - row["synced"]}
+
+
+def insert_mastery_snapshot(
+    conn: sqlite3.Connection, puuid: str, fetched_at: int, entries: Optional[list[dict]], source: str
+) -> None:
+    raw = None if entries is None else zlib.compress(json.dumps(entries, separators=(",", ":")).encode(), 6)
+    conn.execute(
+        "INSERT OR IGNORE INTO mastery_snapshots (puuid, fetched_at, source, n_champions, json_zlib) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (puuid, fetched_at, source, None if entries is None else len(entries), raw),
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO champion_mastery (puuid, fetched_at, champion_id, points, level, last_play_time) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (puuid, fetched_at, e["championId"], e.get("championPoints", 0), e.get("championLevel"),
+             e.get("lastPlayTime"))
+            for e in entries or []
+        ],
+    )
+
+
+def get_players_without_mastery_since(conn: sqlite3.Connection, since_ms: int) -> list[str]:
+    return [
+        row[0]
+        for row in conn.execute(
+            """
+            SELECT p.puuid FROM population_players p
+            WHERE NOT EXISTS (
+                SELECT 1 FROM mastery_snapshots s WHERE s.puuid = p.puuid AND s.fetched_at >= ?
+            )
+            ORDER BY p.puuid
+            """,
+            (since_ms,),
+        )
+    ]

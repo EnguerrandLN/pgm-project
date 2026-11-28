@@ -203,3 +203,7 @@ class RiotApiClient:
         url = f"{self.platform_url}/lol/league/v4/{APEX_TIERS[tier]}/by-queue/{queue}"
         result: Optional[dict] = self._request(url)
         return result.get("entries", []) if isinstance(result, dict) else []
+
+    def get_champion_masteries(self, puuid: str) -> Optional[list[dict]]:
+        result = self._request(f"{self.platform_url}/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}")
+        return result if isinstance(result, list) else None

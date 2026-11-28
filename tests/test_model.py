@@ -14,8 +14,10 @@ from pgm_data.db import connect
 from pgm_model.data import (
     ROLES,
     Games,
+    calibrate_points_per_game,
     compute_history,
     first_use,
+    lifetime_experience,
     load_games,
     mastery_design,
     mastery_labels,
@@ -240,3 +242,15 @@ def test_lp_snapshot_is_a_linear_gaussian_measurement_of_skill():
     assert res.mu_pre[0, 0] == pytest.approx(0.5)
     assert res.var_pre[0, 0] == pytest.approx(0.1)
     assert res.mu_pre[0, 1] == 0.0
+
+
+def test_mastery_snapshots_give_the_lifetime_games_on_the_champion():
+    g, truth = simulate(SimConfig(n_players=300, n_games=6000, snapshot_days=(1.5, 3.0), seed=3))
+    calib = calibrate_points_per_game(g, min_pairs=50)
+    assert calib["used"]
+    assert calib["points_per_game"] == pytest.approx(truth.config.points_per_game, rel=0.03)
+    experience = lifetime_experience(g, compute_history(g), calib["points_per_game"])
+    after = np.isfinite(experience)
+    assert after.mean() > 0.3
+    assert not after[g.time < 24 * 1.5].any()
+    assert np.corrcoef(experience[after], truth.lifetime_games[after])[0, 1] > 0.97

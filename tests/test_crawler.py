@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pgm_data.client import ApiUnavailableError
 from pgm_data.crawler import PopulationCrawler
-from pgm_data.db import connect
+from pgm_data.db import connect, enroll_population_players, insert_mastery_snapshot
+from pgm_data.mastery import import_mastery, snapshot_mastery
 
 SINCE: int = 1_788_998_400  # 2026-09-10 00:00 UTC
 NOW: int = SINCE + 10 * 86400
@@ -160,6 +161,15 @@ class TestPopulationCrawler(unittest.TestCase):
             self.conn.execute("SELECT last_synced_at FROM population_players WHERE puuid = 'master'").fetchone()[0]
         )
 
+    def test_periodic_task_runs_at_most_once_per_hour(self) -> None:
+        task = MagicMock()
+        crawler = PopulationCrawler(conn=self.conn, client=self.client, since=SINCE, resync_interval_s=12 * 3600,
+                                    reload_api_key=MagicMock(return_value=None), periodic_task=task)
+        for now in (NOW, NOW + 60, NOW + 120, NOW + 4000):
+            with patch("pgm_data.crawler.time.time", return_value=now), patch("pgm_data.crawler.time.sleep"):
+                crawler._step(0)
+        self.assertEqual(task.call_count, 2)
+
     def test_player_leaving_the_ladder_stays_tracked(self) -> None:
         self._run_at(NOW)
         self.ladder = {"CHALLENGER": [apex_entry("chall", 1210)]}
@@ -175,3 +185,47 @@ class TestPopulationCrawler(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestMasterySnapshot(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = connect(Path(self.tmp.name) / "test.db")
+        players = [{"puuid": p, "tier": "MASTER", "division": "I"} for p in ("a", "b", "gone")]
+        enroll_population_players(self.conn, players, enrolled_at=NOW, since=SINCE)
+        self.client = MagicMock()
+        self.client.api_key = "RGAPI-key"
+        self.client.get_champion_masteries.side_effect = lambda puuid: None if puuid == "gone" else [
+            {"championId": 1, "championPoints": 1500, "championLevel": 3, "lastPlayTime": 1_000},
+            {"championId": 2, "championPoints": 40, "championLevel": 1, "lastPlayTime": 2_000},
+        ]
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_snapshot_stores_every_champion_and_resumes(self) -> None:
+        self.assertEqual(snapshot_mastery(self.conn, self.client, MagicMock(return_value=None)), 3)
+        rows = self.conn.execute("SELECT puuid, champion_id, points FROM champion_mastery ORDER BY 1, 2").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("a", 1, 1500), ("a", 2, 40), ("b", 1, 1500), ("b", 2, 40)])
+        gone = self.conn.execute("SELECT n_champions FROM mastery_snapshots WHERE puuid = 'gone'").fetchone()
+        self.assertIsNone(gone[0])
+        self.assertEqual(snapshot_mastery(self.conn, self.client, MagicMock(return_value=None)), 0)
+
+    def test_import_keeps_only_tracked_players(self) -> None:
+        other = connect(Path(self.tmp.name) / "other.db")
+        other.executescript(
+            "DROP TABLE champion_mastery; DROP TABLE mastery_snapshots;"
+            "CREATE TABLE mastery_snapshots (puuid TEXT, fetched_at INTEGER, n_champions INTEGER);"
+            "CREATE TABLE champion_mastery (puuid TEXT, champion_id INTEGER, points INTEGER, level INTEGER,"
+            " last_play_time INTEGER);"
+            "INSERT INTO mastery_snapshots VALUES ('a', 500, 1), ('stranger', 500, 1);"
+            "INSERT INTO champion_mastery VALUES ('a', 7, 900, 2, 400), ('stranger', 7, 5, 1, 400);"
+        )
+        other.close()
+        self.assertEqual(import_mastery(self.conn, Path(self.tmp.name) / "other.db"), 1)
+        rows = self.conn.execute("SELECT puuid, fetched_at, champion_id, points FROM champion_mastery").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("a", 500, 7, 900)])
+        insert_mastery_snapshot(self.conn, "b", 600, [], "api")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM mastery_snapshots").fetchone()[0], 2)

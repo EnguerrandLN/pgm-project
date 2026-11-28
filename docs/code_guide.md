@@ -35,6 +35,13 @@ losses in a row (`streak`), games played (`n_games`), wins, and games already pl
 champion (`n_champ`). `SIGN` is +1 for blue slots and -1 for red slots, so
 `team_diff(x) = sum of blue x - sum of red x`.
 
+Lifetime experience on a champion (`calibrate_points_per_game`, `lifetime_experience`): the
+mastery snapshots give the points of each player on each champion at a few dates. For a game at
+time t, take the last snapshot before t; the experience is the points at that snapshot divided by
+the points one ranked game brings (rounded), plus the games on the champion between the snapshot
+and t. Nothing after t is used. The points per game are estimated on players with two snapshots
+and a complete history between them: points gained / games played on the champion.
+
 ## Step 1: draft and static skill (`logistic.py`)
 
 Both are logistic regressions estimated by MAP (a Gaussian prior on each weight is an L2 penalty):

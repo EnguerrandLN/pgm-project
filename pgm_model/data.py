@@ -15,6 +15,8 @@ MS_PER_HOUR = 3_600_000.0
 MS_PER_DAY = 86_400_000
 MASTERY_EDGES = (1, 5, 20)
 MASTERY_LABELS = ("0 games", "1-4 games", "5-19 games", "20+ games")
+LIFETIME_EDGES = (1, 5, 20, 100)
+LIFETIME_LABELS = ("0 games", "1-4 games", "5-19 games", "20-99 games", "100+ games")
 
 
 @dataclass
@@ -31,6 +33,8 @@ class Games:
     champ_ids: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
     lp_new: np.ndarray | None = None
     complete: np.ndarray | None = None
+    synced_until: np.ndarray | None = None
+    mastery: pd.DataFrame | None = None
 
     def __len__(self) -> int:
         return len(self.y)
@@ -76,13 +80,28 @@ def load_games(db_path, since_ms=None, until_ms=None, queue: int = 420) -> Games
             )
         if "population_players" in tables:
             synced = pd.read_sql_query("SELECT puuid, synced_until FROM population_players", conn)
+        mastery = None
+        if "champion_mastery" in tables and "fetched_at" in _columns(conn, "champion_mastery"):
+            mastery = pd.read_sql_query(
+                "SELECT puuid, fetched_at, champion_id, points FROM champion_mastery", conn
+            )
     finally:
         conn.close()
     g = build_games(df, ladder)
     if synced is not None:
         until = pd.Series(synced["synced_until"].to_numpy(np.float64) * 1000.0, index=synced["puuid"])
-        lim = until.reindex(g.player_ids).to_numpy()[g.player] / MS_PER_HOUR
-        g.complete = np.nan_to_num(lim, nan=-np.inf) > g.time[:, None]
+        g.synced_until = until.reindex(g.player_ids).to_numpy() / MS_PER_HOUR
+        g.complete = np.nan_to_num(g.synced_until[g.player], nan=-np.inf) > g.time[:, None]
+    if mastery is not None and len(mastery):
+        player = pd.Series(np.arange(g.n_players), index=g.player_ids).reindex(mastery["puuid"]).to_numpy()
+        champ = pd.Series(np.arange(g.n_champs), index=g.champ_ids).reindex(mastery["champion_id"]).to_numpy()
+        keep = np.isfinite(player) & np.isfinite(champ)
+        g.mastery = pd.DataFrame({
+            "player": player[keep].astype(np.int64),
+            "time": mastery["fetched_at"].to_numpy(np.float64)[keep] / MS_PER_HOUR,
+            "champ": champ[keep].astype(np.int64),
+            "points": mastery["points"].to_numpy(np.float64)[keep],
+        })
     return g
 
 
@@ -240,21 +259,97 @@ def mastery_bin(n_champ, edges=MASTERY_EDGES) -> np.ndarray:
     return np.digitize(n_champ, edges)
 
 
+def bin_design(bins: np.ndarray, ref: int, available: np.ndarray | None = None) -> np.ndarray:
+    b = np.minimum(bins, ref)
+    ok = np.ones(bins.shape, dtype=bool) if available is None else available
+    return np.stack([team_diff((b == j) & ok) for j in range(ref)], axis=1).reshape(len(bins), ref)
+
+
+def bin_reference(bins: np.ndarray, game_mask: np.ndarray, n_bins: int, available: np.ndarray | None = None,
+                  min_share: float = 0.01) -> int:
+    sel = bins[game_mask] if available is None else bins[game_mask][available[game_mask]]
+    share = np.bincount(sel.ravel(), minlength=n_bins) / max(sel.size, 1)
+    return int(np.flatnonzero(share >= min_share).max())
+
+
+def bin_labels(ref: int, edges=MASTERY_EDGES, labels=MASTERY_LABELS) -> tuple[list[str], str]:
+    lower = 0 if ref == 0 else edges[ref - 1]
+    return list(labels[:ref]), labels[ref] if ref == len(edges) else f"{lower}+ games"
+
+
 def mastery_design(hist: History, ref: int, edges=MASTERY_EDGES) -> np.ndarray:
-    b = np.minimum(mastery_bin(hist.n_champ, edges), ref)
-    return np.stack([team_diff(b == j) for j in range(ref)], axis=1)
+    return bin_design(mastery_bin(hist.n_champ, edges), ref)
 
 
 def mastery_labels(ref: int) -> tuple[list[str], str]:
-    lower = 0 if ref == 0 else MASTERY_EDGES[ref - 1]
-    ref_label = f"{lower}+ games"
-    return list(MASTERY_LABELS[:ref]), ref_label
+    return bin_labels(ref)
 
 
 def mastery_reference(hist: History, mask: np.ndarray, min_share: float = 0.01, edges=MASTERY_EDGES) -> int:
-    b = mastery_bin(hist.n_champ[mask], edges).ravel()
-    share = np.bincount(b, minlength=len(edges) + 1) / b.size
-    return int(np.flatnonzero(share >= min_share).max())
+    return bin_reference(mastery_bin(hist.n_champ, edges), mask, len(edges) + 1, min_share=min_share)
+
+
+def last_snapshot_before_game(g: Games) -> tuple[np.ndarray, np.ndarray]:
+    shape = g.player.shape
+    snap_time = np.full(shape, np.nan)
+    snap_points = np.full(shape, np.nan)
+    if g.mastery is None or not len(g.mastery):
+        return snap_time, snap_points
+    snaps = g.mastery[["player", "time"]].drop_duplicates().rename(columns={"time": "snap_time"})
+    slots = pd.DataFrame({"pos": np.arange(g.player.size), "player": g.player.ravel(),
+                          "champ": g.champ.ravel(), "time": np.repeat(g.time, 10)})
+    m = pd.merge_asof(slots.sort_values("time"), snaps.sort_values("snap_time"), left_on="time",
+                      right_on="snap_time", by="player", direction="backward", allow_exact_matches=False)
+    m = m.merge(g.mastery.rename(columns={"time": "snap_time"}), on=["player", "snap_time", "champ"], how="left")
+    has = m["snap_time"].notna().to_numpy()
+    pos = m["pos"].to_numpy()
+    snap_time.ravel()[pos] = m["snap_time"].to_numpy()
+    snap_points.ravel()[pos] = np.where(has, m["points"].fillna(0.0).to_numpy(), np.nan)
+    return snap_time, snap_points
+
+
+def games_on_champion_since(g: Games, hist: History, since: np.ndarray) -> np.ndarray:
+    times = np.unique(g.time)
+    pair = g.player.ravel().astype(np.int64) * g.n_champs + g.champ.ravel()
+    scale = np.int64(len(times) + 1)
+    keys = np.sort(pair * scale + np.searchsorted(times, np.repeat(g.time, 10)))
+    since_rank = np.searchsorted(times, np.nan_to_num(since.ravel(), nan=np.inf), side="left")
+    before = np.searchsorted(keys, pair * scale + since_rank) - np.searchsorted(keys, pair * scale)
+    return (hist.n_champ.ravel() - before).reshape(g.player.shape)
+
+
+def calibrate_points_per_game(g: Games, min_pairs: int = 200) -> dict:
+    if g.mastery is None or g.synced_until is None:
+        return {"used": False, "reason": "no mastery snapshots or no player histories"}
+    snaps = g.mastery[["player", "time"]].drop_duplicates().sort_values(["player", "time"])
+    snaps["next"] = snaps.groupby("player")["time"].shift(-1)
+    windows = snaps.dropna(subset=["next"])
+    windows = windows[g.synced_until[windows["player"].to_numpy()] >= windows["next"].to_numpy()]
+    if not len(windows):
+        return {"used": False, "reason": "no player with two snapshots and a complete history between them"}
+    slots = pd.DataFrame({"player": g.player.ravel(), "champ": g.champ.ravel(), "time": np.repeat(g.time, 10)})
+    played = slots.merge(windows, on="player")
+    played = played[(played["time_x"] >= played["time_y"]) & (played["time_x"] < played["next"])]
+    games = played.groupby(["player", "time_y", "champ"]).size().rename("games").reset_index()
+    games = games.rename(columns={"time_y": "time"})
+    points = g.mastery.set_index(["player", "time", "champ"])["points"]
+    after = windows.rename(columns={"time": "start", "next": "time"})
+    games = games.merge(after, left_on=["player", "time"], right_on=["player", "start"], suffixes=("", "_end"))
+    p_start = points.reindex(pd.MultiIndex.from_frame(games[["player", "start", "champ"]])).fillna(0.0).to_numpy()
+    p_end = points.reindex(pd.MultiIndex.from_frame(games[["player", "time_end", "champ"]])).fillna(0.0).to_numpy()
+    gained = p_end - p_start
+    ok = gained >= 0
+    if ok.sum() < min_pairs:
+        return {"used": False, "reason": f"{int(ok.sum())} player-champion pairs to calibrate on"}
+    ratio = gained[ok] / games["games"].to_numpy()[ok]
+    return {"used": True, "points_per_game": float(gained[ok].sum() / games["games"].to_numpy()[ok].sum()),
+            "median_points_per_game": float(np.median(ratio)), "pairs": int(ok.sum()),
+            "players": int(games.loc[ok, "player"].nunique())}
+
+
+def lifetime_experience(g: Games, hist: History, points_per_game: float) -> np.ndarray:
+    snap_time, snap_points = last_snapshot_before_game(g)
+    return np.rint(snap_points / points_per_game) + games_on_champion_since(g, hist, snap_time)
 
 
 def rule_design(hist: History, losses: int = 3) -> np.ndarray:

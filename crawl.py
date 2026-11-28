@@ -10,10 +10,11 @@ from dotenv import dotenv_values
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from config import DB_PATH, ENV_PATH, POPULATION_RESYNC_HOURS, POPULATION_SINCE
+from config import DB_PATH, ENV_PATH, MASTERY_SNAPSHOT_DAYS, POPULATION_RESYNC_HOURS, POPULATION_SINCE
 from pgm_data.client import RiotApiClient
 from pgm_data.crawler import PopulationCrawler
 from pgm_data.db import connect
+from pgm_data.mastery import import_mastery, snapshot_mastery
 
 
 def setup_logging(level: str) -> None:
@@ -49,10 +50,19 @@ def main() -> None:
                         help="First day (UTC) of the collected histories.")
     parser.add_argument("--max-matches", type=int, default=0, metavar="N",
                         help="Stop when the database holds N matches (0 = run forever).")
+    parser.add_argument("--mastery-snapshot", action="store_true",
+                        help="Fetch the champion mastery of every tracked player, then stop.")
+    parser.add_argument("--import-mastery", metavar="DB",
+                        help="Copy the mastery snapshots of tracked players from another database, then stop.")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     args = parser.parse_args()
 
     setup_logging(args.log_level)
+    if args.import_mastery:
+        conn = connect(DB_PATH)
+        import_mastery(conn, Path(args.import_mastery))
+        conn.close()
+        return
     api_key: Optional[str] = read_api_key()
     if api_key is None:
         logging.error("RIOT_API_KEY missing or invalid: create a .env file (see .env.example).")
@@ -60,12 +70,18 @@ def main() -> None:
 
     since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     conn = connect(DB_PATH)
+    client = RiotApiClient(api_key=api_key)
+    if args.mastery_snapshot:
+        snapshot_mastery(conn, client, read_api_key)
+        conn.close()
+        return
     PopulationCrawler(
         conn=conn,
-        client=RiotApiClient(api_key=api_key),
+        client=client,
         since=int(since.timestamp()),
         resync_interval_s=POPULATION_RESYNC_HOURS * 3600,
         reload_api_key=read_api_key,
+        periodic_task=lambda: snapshot_mastery(conn, client, read_api_key, MASTERY_SNAPSHOT_DAYS * 24.0),
     ).run(max_matches=args.max_matches)
     conn.close()
 

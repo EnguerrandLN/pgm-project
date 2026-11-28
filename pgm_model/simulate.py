@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 import numpy as np
+import pandas as pd
 
 from .data import MASTERY_EDGES, Games, first_use
 
@@ -29,6 +30,10 @@ class SimConfig:
     mm_noise: float = 0.1
     lp_scale: float = 300.0
     lp_noise: float = 30.0
+    prior_favourite_games: float = 40.0
+    prior_other_games: float = 0.3
+    points_per_game: float = 800.0
+    snapshot_days: tuple = (25.0, 45.0)
     seed: int = 0
 
 
@@ -37,6 +42,7 @@ class SimTruth:
     skill: np.ndarray
     z: np.ndarray
     champ_strength: np.ndarray
+    lifetime_games: np.ndarray | None = None
     config: SimConfig = field(default_factory=SimConfig)
 
 
@@ -55,7 +61,12 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
     z = np.zeros(P, dtype=np.int64)
     last_res = np.full(P, -1, dtype=np.int64)
     last_t = np.full(P, -np.inf)
-    counts = np.zeros((P, C), dtype=np.int64)
+    counts = rng.poisson(cfg.prior_other_games, (P, C)).astype(np.int64)
+    for i in range(P):
+        counts[i, fav[i].ravel()] += rng.geometric(1.0 / cfg.prior_favourite_games, fav[i].size)
+    points = cfg.points_per_game * counts * rng.uniform(0.8, 1.2, (P, C))
+    snapshots = []
+    next_snapshot = 0
     online_at = rng.uniform(0.0, 24.0, P)
     busy_until = np.zeros(P)
 
@@ -69,6 +80,7 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
     true_z = np.empty((n, 10), dtype=np.int64)
 
     lp_day = np.empty((n, 10))
+    lifetime = np.empty((n, 10), dtype=np.int64)
     day = -1
     snapshot = np.full(P, np.nan)
 
@@ -83,6 +95,10 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
         if int(t // 24) != day:
             day = int(t // 24)
             snapshot = 500.0 + cfg.lp_scale * mmr + rng.normal(0.0, cfg.lp_noise, P)
+        if next_snapshot < len(cfg.snapshot_days) and t >= 24.0 * cfg.snapshot_days[next_snapshot]:
+            i_idx, c_idx = np.nonzero(points > 0)
+            snapshots.append(pd.DataFrame({"player": i_idx, "time": t, "champ": c_idx, "points": points[i_idx, c_idx]}))
+            next_snapshot += 1
         order = avail[np.argsort(mmr[avail] + rng.normal(0.0, cfg.mm_noise, len(avail)))]
         start = rng.integers(0, len(order) - 9)
         ten = rng.permutation(order[start:start + 10])
@@ -101,6 +117,7 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
                 c = rng.choice(by_role[r])
             taken.add(c)
             m = mw[np.digitize(counts[i, c], MASTERY_EDGES)]
+            lifetime[g, s] = counts[i, c]
             perf[s] = skill[i] + m - cfg.delta * z[i] + theta[c]
             player[g, s], champ[g, s] = i, c
             true_skill[g, s], true_z[g, s] = skill[i], z[i]
@@ -117,11 +134,13 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
             won = y[g] if s < 5 else 1 - y[g]
             last_res[i], last_t[i] = won, t
             counts[i, champ[g, s]] += 1
+            points[i, champ[g, s]] += cfg.points_per_game * rng.uniform(0.8, 1.2)
             busy_until[i] = t + cfg.game_hours
             if rng.random() < cfg.session_end:
                 online_at[i] = t + cfg.game_hours + rng.exponential(cfg.offline_mean_h)
 
     games = Games(time=time, y=y, player=player, champ=champ, lp=lp, n_players=P, n_champs=C,
                   player_ids=np.arange(P), champ_ids=np.arange(C),
-                  lp_new=first_use(player, lp_day, np.isfinite(lp)))
-    return games, SimTruth(skill=true_skill, z=true_z, champ_strength=theta, config=cfg)
+                  lp_new=first_use(player, lp_day, np.isfinite(lp)), synced_until=np.full(P, np.inf),
+                  mastery=pd.concat(snapshots, ignore_index=True) if snapshots else None)
+    return games, SimTruth(skill=true_skill, z=true_z, champ_strength=theta, lifetime_games=lifetime, config=cfg)

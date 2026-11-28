@@ -91,6 +91,8 @@ Rules:
 python crawl.py                     # from the default start date in config.py
 python crawl.py --since 2026-09-10  # choose the first day of the histories
 python crawl.py --max-matches 1000  # stop at 1000 matches in the database
+python crawl.py --mastery-snapshot  # champion mastery of every tracked player, then stop
+python crawl.py --import-mastery other.db  # copy mastery snapshots from another database
 ```
 
 The crawler follows a closed population: every Master, Grandmaster and Challenger player of the
@@ -99,6 +101,14 @@ players; a player who drops to Diamond stays tracked. For each player it downloa
 solo game since the start date, in chronological order and without gaps, then resyncs every
 12 hours. Since these players mostly play together, almost every game also comes with the
 history of the 9 other players. It stops cleanly with Ctrl+C and resumes where it stopped.
+
+Champion mastery: the API only gives the current mastery points of a player on each champion
+(all queues, since the account was created), so past values cannot be fetched later. The crawler
+takes them again for every tracked player whose last snapshot is more than 7 days old (about
+11,000 requests, so 4 hours on a development key, during which no game is downloaded); new
+players get one when they are enrolled. `--mastery-snapshot` takes one by hand for every player
+not fetched in the last 20 hours. The model turns the snapshots into the number of games already
+played on the champion before each game (see below).
 
 The data goes to `data/pgm.db` (SQLite in WAL mode, so it can be read while the crawler runs):
 
@@ -115,6 +125,8 @@ conn = sqlite3.connect("file:data/pgm.db?mode=ro", uri=True)
 | `participants` | one row per player and game: champion, role, result, end-of-game statistics |
 | `bans` | 10 rows per game |
 | `raw_matches` | full Match-V5 answer, `json.loads(zlib.decompress(json_zlib))` |
+| `mastery_snapshots` | one row per player and snapshot: time, source (`api` or `import`), full answer |
+| `champion_mastery` | one row per player, snapshot and champion: mastery points, level, last game |
 
 Pitfalls:
 
@@ -159,7 +171,8 @@ are fitted on the past only and compared on the test games:
 | M1a | static skill per player (Bradley-Terry) | `logistic.py` |
 | M1b | dynamic skill, extended Kalman filter | `filtering.py` |
 | M1c | rank / LP of the day before as a noisy linear measurement of the skill | `filtering.py` |
-| M2 | champion mastery, one effect per bin of games played on the champion | `data.py`, `pipeline.py` |
+| M2 | champion mastery, one effect per bin of games played on the champion since the start of the data | `data.py`, `pipeline.py` |
+| M2b | lifetime experience on the champion, estimated from the mastery snapshots | `data.py`, `pipeline.py` |
 | M2 + rule | observed rule "3 losses in a row" and last result | `data.py`, `pipeline.py` |
 | M3 | hidden form (HMM), filtered jointly with the skill | `filtering.py`, `tilt.py` |
 | Static BN | discrete Bayesian network, naive and learned (BDeu, BIC) structure | `static_bn.py` |
@@ -185,6 +198,11 @@ Points to keep in mind when reading the results:
   "rare but strong" and "frequent but weak" fit almost equally well. Their product, the expected
   penalty delta * P(tilted), is what the data identify, so it is the number to report.
 - The highest mastery bins, when they hold less than 1% of the slots, are merged into the bin below.
+- Lifetime games on a champion before a game = mastery points at the last snapshot taken before
+  the game / points per ranked game, rounded, + games on the champion since that snapshot. The
+  points per game are calibrated on players with two snapshots and a complete history between
+  them. Points also come from other queues, so this counts games in "ranked game equivalents".
+  M2b is skipped until such a calibration is possible.
 - The skill variance of a player never goes above its initial value `var0`, so `var0` also sets
   how much a single game moves the skill (like the K factor of Elo). It is tuned on the training
   games, for prediction: the best value for prediction is smaller than the true spread of skills.

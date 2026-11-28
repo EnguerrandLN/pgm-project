@@ -38,6 +38,8 @@ class PopulationCrawler:
         resync_interval_s: int,
         reload_api_key: Callable[[], Optional[str]],
         tiers: tuple[str, ...] = tuple(APEX_TIERS),
+        periodic_task: Optional[Callable[[], None]] = None,
+        periodic_every_s: int = 3600,
     ) -> None:
         self.conn = conn
         self.client = client
@@ -45,6 +47,9 @@ class PopulationCrawler:
         self.resync_interval_s = resync_interval_s
         self.reload_api_key = reload_api_key
         self.tiers = tiers
+        self.periodic_task = periodic_task
+        self.periodic_every_s = periodic_every_s
+        self._last_periodic: float = float("-inf")
 
         self._match_count: int = 0
         self._session_new: int = 0
@@ -79,6 +84,9 @@ class PopulationCrawler:
         if get_last_snapshot_date(self.conn) != _utc_date(now):
             self._snapshot_population(now)
             return
+        if self.periodic_task is not None and now - self._last_periodic >= self.periodic_every_s:
+            self._last_periodic = now
+            self.periodic_task()
 
         player = get_next_population_player(self.conn, synced_before=now - self.resync_interval_s)
         if player is None:
@@ -166,20 +174,7 @@ class PopulationCrawler:
         logger.info("Ladder: %d players, %d new in the population.", len(snapshot), enrolled)
 
     def _wait_for_new_key(self) -> None:
-        logger.warning(
-            "API key rejected (expired?). Crawler paused: create a new key on "
-            "https://developer.riotgames.com and paste it in .env (RIOT_API_KEY=...). "
-            "It resumes within %ds after the update.",
-            KEY_POLL_INTERVAL_S,
-        )
-        rejected_key: str = self.client.api_key
-        while True:
-            time.sleep(KEY_POLL_INTERVAL_S)
-            new_key: Optional[str] = self.reload_api_key()
-            if new_key and new_key != rejected_key:
-                self.client.set_api_key(new_key)
-                logger.info("New API key detected, resuming.")
-                return
+        wait_for_new_key(self.client, self.reload_api_key)
 
     def _on_new_match(self) -> None:
         self._match_count += 1
@@ -199,6 +194,23 @@ class PopulationCrawler:
             stats["total"],
             stats["never"],
         )
+
+
+def wait_for_new_key(client: RiotApiClient, reload_api_key: Callable[[], Optional[str]]) -> None:
+    logger.warning(
+        "API key rejected (expired?). Crawler paused: create a new key on "
+        "https://developer.riotgames.com and paste it in .env (RIOT_API_KEY=...). "
+        "It resumes within %ds after the update.",
+        KEY_POLL_INTERVAL_S,
+    )
+    rejected_key: str = client.api_key
+    while True:
+        time.sleep(KEY_POLL_INTERVAL_S)
+        new_key: Optional[str] = reload_api_key()
+        if new_key and new_key != rejected_key:
+            client.set_api_key(new_key)
+            logger.info("New API key detected, resuming.")
+            return
 
 
 def _utc_date(epoch_s: int) -> str:

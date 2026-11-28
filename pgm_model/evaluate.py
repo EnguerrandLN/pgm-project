@@ -171,6 +171,22 @@ def write_outputs(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test
     for label, v in results["mastery_effect"].items():
         lines.append(f"| {label} | {v['logit']:.3f} | {v['win_prob_points']:.2f} |")
 
+    lm = results.get("lifetime_mastery", {})
+    lines += ["", "## Lifetime experience on the champion (mastery points)", ""]
+    if lm.get("effect"):
+        lines += [f"- {lm['points_per_game']:.0f} mastery points per ranked game (median "
+                  f"{lm['median_points_per_game']:.0f}), calibrated on {lm['pairs']} player-champion pairs "
+                  f"({lm['players']} players) between two snapshots",
+                  f"- Share of the training slots with a snapshot before the game: {lm['share_of_training_slots']:.3f}",
+                  "- Lifetime games = points at the last snapshot before the game / points per game (rounded) "
+                  "+ games on the champion since that snapshot",
+                  "", f"Reference: {lm['reference']}.", "",
+                  "| Lifetime games on the champion | Logit | Win probability points |", "|---|---|---|"]
+        for label, v in lm["effect"].items():
+            lines.append(f"| {label} | {v['logit']:.3f} | {v['win_prob_points']:.2f} |")
+    else:
+        lines.append(f"- Not used: {lm.get('reason', 'no mastery snapshots')}")
+
     hf = results["hidden_form"]
     lines += ["", "## Hidden form (tilt)", "",
               f"- delta = {hf['delta']:.3f} (one tilted player: {hf['win_prob_points_one_tilted_player']:.1f} "
@@ -180,7 +196,7 @@ def write_outputs(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test
               f"- P(tilted | win): {hf['p_tilt_after_win']['from normal']:.3f} from normal, "
               f"{hf['p_tilt_after_win']['from tilted']:.3f} from tilted",
               f"- P(tilted) after a break: {hf['pi0_after_break']:.3f}",
-              f"- Observed rule on top of M2: 3+ losses in a row {results['tilt_rule_logit']['3+ losses in a row']:.3f}, "
+              f"- Observed rule on top of the mastery model: 3+ losses in a row {results['tilt_rule_logit']['3+ losses in a row']:.3f}, "
               f"won last game {results['tilt_rule_logit']['won last game']:.3f} (logit)"]
     if "placebo" in results:
         pl = results["placebo"]
@@ -286,21 +302,23 @@ def plot_streak(plt, out_dir: Path, results: dict) -> None:
     _save(fig, out_dir / "tilt_by_streak.png")
 
 
-def plot_mastery(plt, out_dir: Path, results: dict) -> None:
-    labels = list(results["mastery_effect"])
-    vals = [results["mastery_effect"][k]["win_prob_points"] for k in labels]
+def plot_mastery(plt, out_dir: Path, effect: dict, reference: str, filename: str = "mastery.png",
+                 title: str = "Effect of champion mastery",
+                 xlabel: str = "Games already played on the champion") -> None:
+    labels = list(effect)
+    vals = [effect[k]["win_prob_points"] for k in labels]
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.bar(labels, vals, width=0.6, color=BLUE)
     for i, (label, v) in enumerate(zip(labels, vals)):
-        text = "reference" if label == results["mastery_reference"] else f"{v:+.1f}"
+        text = "reference" if label == reference else f"{v:+.1f}"
         ax.annotate(text, (i, v), xytext=(0, 4 if v >= 0 else -13), textcoords="offset points",
                     ha="center", color=INK2)
     ax.axhline(0, color=INK2, linewidth=0.8)
     ax.margins(y=0.15)
-    ax.set_xlabel("Games already played on the champion")
-    ax.set_ylabel(f"Win probability points vs {results['mastery_reference']}")
-    ax.set_title("Effect of champion mastery", loc="left")
-    _save(fig, out_dir / "mastery.png")
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(f"Win probability points vs {reference}")
+    ax.set_title(title, loc="left")
+    _save(fig, out_dir / filename)
 
 
 def plot_delta_profile(plt, out_dir: Path, results: dict) -> None:
@@ -360,7 +378,12 @@ def _plots(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.nd
     _style(plt)
     plot_calibration(plt, out_dir, preds, y, test)
     plot_streak(plt, out_dir, results)
-    plot_mastery(plt, out_dir, results)
+    plot_mastery(plt, out_dir, results["mastery_effect"], results["mastery_reference"],
+                 xlabel="Games on the champion since the start of the data")
+    lm = results.get("lifetime_mastery", {})
+    if lm.get("effect"):
+        plot_mastery(plt, out_dir, lm["effect"], lm["reference"], "mastery_lifetime.png",
+                     "Effect of lifetime experience on the champion", "Lifetime games on the champion (estimated)")
     if "delta_profile" in results:
         plot_delta_profile(plt, out_dir, results)
     if example is not None:
