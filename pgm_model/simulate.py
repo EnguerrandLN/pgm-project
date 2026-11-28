@@ -1,0 +1,119 @@
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .data import Games
+from .features import MASTERY_EDGES
+
+
+@dataclass
+class SimConfig:
+    n_players: int = 3000
+    n_games: int = 80000
+    n_champs: int = 60
+    skill_sd: float = 0.35
+    drift_sd: float = 0.02
+    delta: float = 0.4
+    a: tuple = ((0.15, 0.7), (0.02, 0.4))
+    pi0: float = 0.03
+    break_hours: float = 2.0
+    mastery_w: tuple = (-0.25, -0.10, -0.03, 0.0)
+    champ_sd: float = 0.15
+    side: float = 0.05
+    fav_prob: float = 0.7
+    session_end: float = 0.25
+    offline_mean_h: float = 20.0
+    game_hours: float = 0.5
+    games_per_hour: float = 50.0
+    mmr_init_sd: float = 0.3
+    mmr_k: float = 0.05
+    mm_noise: float = 0.1
+    lp_scale: float = 300.0
+    lp_noise: float = 30.0
+    seed: int = 0
+
+
+@dataclass
+class SimTruth:
+    skill: np.ndarray
+    z: np.ndarray
+    champ_strength: np.ndarray
+    config: SimConfig = field(default_factory=SimConfig)
+
+
+def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
+    rng = np.random.default_rng(cfg.seed)
+    P, C = cfg.n_players, cfg.n_champs
+    role_of = np.arange(C) % 5
+    by_role = [np.flatnonzero(role_of == r) for r in range(5)]
+    theta = rng.normal(0.0, cfg.champ_sd, C)
+    fav = np.stack([np.stack([rng.choice(by_role[r], 2, replace=False) for r in range(5)]) for _ in range(P)])
+    a = np.asarray(cfg.a)
+    mw = np.asarray(cfg.mastery_w)
+
+    skill = rng.normal(0.0, cfg.skill_sd, P)
+    mmr = skill + rng.normal(0.0, cfg.mmr_init_sd, P)
+    z = np.zeros(P, dtype=np.int64)
+    last_res = np.full(P, -1, dtype=np.int64)
+    last_t = np.full(P, -np.inf)
+    counts = np.zeros((P, C), dtype=np.int64)
+    online_at = rng.uniform(0.0, 24.0, P)
+    busy_until = np.zeros(P)
+
+    n = cfg.n_games
+    time = np.empty(n)
+    y = np.empty(n, dtype=np.int8)
+    player = np.empty((n, 10), dtype=np.int64)
+    champ = np.empty((n, 10), dtype=np.int64)
+    lp = np.empty((n, 10))
+    true_skill = np.empty((n, 10))
+    true_z = np.empty((n, 10), dtype=np.int64)
+
+    t = 0.0
+    dt = 1.0 / cfg.games_per_hour
+    for g in range(n):
+        t += dt
+        avail = np.flatnonzero((online_at <= t) & (busy_until <= t))
+        while len(avail) < 10:
+            t += dt
+            avail = np.flatnonzero((online_at <= t) & (busy_until <= t))
+        order = avail[np.argsort(mmr[avail] + rng.normal(0.0, cfg.mm_noise, len(avail)))]
+        start = rng.integers(0, len(order) - 9)
+        ten = rng.permutation(order[start:start + 10])
+
+        taken = set()
+        perf = np.empty(10)
+        for s, i in enumerate(ten):
+            r = s % 5
+            skill[i] += rng.normal(0.0, cfg.drift_sd)
+            if last_res[i] < 0 or t - last_t[i] > cfg.break_hours:
+                z[i] = int(rng.random() < cfg.pi0)
+            else:
+                z[i] = int(rng.random() < a[last_res[i], z[i]])
+            c = fav[i, r, rng.integers(2)] if rng.random() < cfg.fav_prob else rng.choice(by_role[r])
+            while c in taken:
+                c = rng.choice(by_role[r])
+            taken.add(c)
+            m = mw[np.digitize(counts[i, c], MASTERY_EDGES)]
+            perf[s] = skill[i] + m - cfg.delta * z[i] + theta[c]
+            player[g, s], champ[g, s] = i, c
+            true_skill[g, s], true_z[g, s] = skill[i], z[i]
+            lp[g, s] = 500.0 + cfg.lp_scale * mmr[i] + rng.normal(0.0, cfg.lp_noise)
+
+        logit = cfg.side + perf[:5].sum() - perf[5:].sum()
+        y[g] = int(rng.random() < 1.0 / (1.0 + np.exp(-logit)))
+        time[g] = t
+        p_mmr = 1.0 / (1.0 + np.exp(-(mmr[ten[:5]].sum() - mmr[ten[5:]].sum())))
+        mmr[ten[:5]] += cfg.mmr_k * (y[g] - p_mmr)
+        mmr[ten[5:]] -= cfg.mmr_k * (y[g] - p_mmr)
+        for s, i in enumerate(ten):
+            won = y[g] if s < 5 else 1 - y[g]
+            last_res[i], last_t[i] = won, t
+            counts[i, champ[g, s]] += 1
+            busy_until[i] = t + cfg.game_hours
+            if rng.random() < cfg.session_end:
+                online_at[i] = t + cfg.game_hours + rng.exponential(cfg.offline_mean_h)
+
+    games = Games(time=time, y=y, player=player, champ=champ, lp=lp, n_players=P, n_champs=C,
+                  player_ids=np.arange(P), champ_ids=np.arange(C))
+    return games, SimTruth(skill=true_skill, z=true_z, champ_strength=theta, config=cfg)

@@ -1,0 +1,47 @@
+import argparse
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from config import DB_PATH, RESULTS_DIR
+from pgm_model.data import load_games
+from pgm_model.pipeline import run_pipeline
+from pgm_model.simulate import SimConfig, simulate
+
+
+def to_ms(day: str | None) -> int | None:
+    if day is None:
+        return None
+    return int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Fit and compare the models (draft, skill, mastery, form)",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--simulate", action="store_true", help="Use a simulated league instead of the database.")
+    parser.add_argument("--db", default=str(DB_PATH), help="SQLite database written by crawl.py.")
+    parser.add_argument("--since", metavar="YYYY-MM-DD", help="First day (UTC) of the games used.")
+    parser.add_argument("--until", metavar="YYYY-MM-DD", help="Last day (UTC, excluded) of the games used.")
+    parser.add_argument("--out", default=None, help="Output folder (default: results/<real|simulated>).")
+    parser.add_argument("--em-iter", type=int, default=4, help="Iterations of the EM for the form model.")
+    parser.add_argument("--n-games", type=int, default=80000, help="Number of simulated games.")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--no-placebo", action="store_true")
+    args = parser.parse_args()
+
+    truth = None
+    if args.simulate:
+        games, truth = simulate(SimConfig(n_games=args.n_games, seed=args.seed))
+    else:
+        games = load_games(args.db, to_ms(args.since), to_ms(args.until))
+    out = Path(args.out) if args.out else RESULTS_DIR / ("simulated" if args.simulate else "real")
+    run_pipeline(games, out_dir=out, em_iter=args.em_iter, placebo=not args.no_placebo, truth=truth)
+    print(f"Results written to {out}")
+
+
+if __name__ == "__main__":
+    main()

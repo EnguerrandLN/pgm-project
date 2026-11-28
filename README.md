@@ -38,8 +38,9 @@ the hidden form, and the static model where skill is the rank.
 ```
 config.py          paths, API routing and collection settings
 crawl.py           data collection (entry point)
+run_model.py       model fitting and comparison (entry point)
 pgm_data/          Riot API client, crawler and SQLite schema
-pgm_model/         models (work in progress)
+pgm_model/         models, inference, simulation and evaluation
 tests/             unit tests (pytest)
 docs/              proposal and figures
 setup.ps1          setup for Windows
@@ -124,6 +125,43 @@ Pitfalls:
 
 Size: about 11 KB per game, so about 1 GB for 100,000 games.
 
+## Running the models
+
+```sh
+python run_model.py --simulate                  # simulated league with known true values
+python run_model.py                             # games of data/pgm.db
+python run_model.py --since 2026-09-10 --until 2026-11-01
+```
+
+Run the simulated version first: the simulated league is generated from the model itself
+(hidden skill with drift, two-state form, mastery, champion strengths, matchmaking on a noisy
+rating), so the estimates can be checked against the true values. Results go to
+`results/simulated` or `results/real` (ignored by git): `results.md` (tables), `results.json`
+(all numbers), `calibration.png`, `tilt_by_streak.png`. A run on 80,000 games takes a few minutes.
+
+Games are sorted by time and split into warm-up (30%), training (50%) and test (20%). The models
+are fitted on the past only and compared on the test games:
+
+| Model | Adds | Module |
+|---|---|---|
+| M0 | draft: champion at its role and lane matchups | `draft.py`, `linear.py` |
+| M1a | static skill per player (Bradley-Terry) | `skill.py` |
+| M1b | dynamic skill, extended Kalman filter | `filtering.py`, `skill.py` |
+| M2 | champion mastery, one effect per bin of games played on the champion | `features.py` |
+| M2 + rule | observed rule "3 losses in a row" and last result | `features.py` |
+| M3 | hidden form (HMM), filtered jointly with the skill | `filtering.py`, `hmm.py` |
+| Static BN | discrete Bayesian network, naive and learned (BDeu) structure | `bn.py` |
+
+The report gives the test log-loss, accuracy, Brier score and AUC of each model, the log-loss
+gains with paired bootstrap intervals, the mastery effects in win probability points, the tilt
+parameters and the win rate after 0, 1, 2 and 3+ losses in a row. Two checks come with the form
+model: a placebo where each player's results are shuffled (any gain left is not tilt), and Gibbs
+sampling on 2,000 games to check the mean-field approximation used by the filter.
+
+The highest mastery bins, when they hold less than 1% of the slots, are merged into the bin below. The tilt penalty
+and the tilt frequency trade off against each other; their product, the expected penalty, is
+what the data identify, so it is the number to report.
+
 ## Privacy
 
 The data comes from the Riot Games API and refers to real players. The database is never
@@ -133,5 +171,6 @@ figures only show aggregated results, never player identifiers.
 ## Working together
 
 - Pull before you start, work on a branch (`git checkout -b my-feature`), open a pull request.
-- Run the tests before pushing: `python -m pytest`.
+- Run the tests before pushing: `python -m pytest`. The model tests check the inference
+  algorithms against brute-force enumeration on small cases.
 - Code, comments and documents in English.
