@@ -30,3 +30,6 @@ crawler.log*
 *.log
 *.out
 *.synctex.gz
+
+# Editor extension files
+tstex_modules/
