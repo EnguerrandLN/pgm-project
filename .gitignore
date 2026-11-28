@@ -8,7 +8,7 @@ data/
 *.db-shm
 
 # Model outputs
-results/
+/results/
 
 # Python
 .venv/

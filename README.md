@@ -27,7 +27,7 @@ noisy measurement of skill. The pieces of the model and the course chapters they
 | Mastery | effect per number of games played on the champion | lec07-08 | MAP estimation |
 | Form | hidden Markov model with 2 states (normal, tilted) | lec10, lec17 | forward-backward, Baum-Welch (EM), Viterbi |
 | Loops between players | one chain per player, coupled through the results | lec12, lec14 | filtering with a structured mean-field approximation, checked with Gibbs sampling |
-| Static baseline | discrete Bayesian network (the static version of the graph) | lec05, lec07-08, lec11 | BDeu structure search, Dirichlet parameters, variable elimination |
+| Static baseline | discrete Bayesian network (the static version of the graph) | lec05, lec07-08, lec11 | BDeu and BIC structure search, Dirichlet parameters, variable elimination (pgmpy) |
 | Model comparison | all of the above | lec11 | held-out log-likelihood, BIC |
 
 Baselines to beat: the draft alone, the observed rule "tilted after 3 losses in a row" instead of
@@ -40,9 +40,9 @@ config.py          paths, API routing and collection settings
 crawl.py           data collection (entry point)
 run_model.py       model fitting and comparison (entry point)
 pgm_data/          Riot API client, crawler and SQLite schema
-pgm_model/         models, inference, simulation and evaluation
+pgm_model/         models, inference, simulation and evaluation (see docs/code_guide.md)
 tests/             unit tests (pytest)
-docs/              proposal and figures
+docs/              proposal, figures, code guide, results on the simulated league
 setup.ps1          setup for Windows
 setup.sh           setup for macOS / Linux
 ```
@@ -135,32 +135,67 @@ python run_model.py --since 2026-09-10 --until 2026-11-01
 
 Run the simulated version first: the simulated league is generated from the model itself
 (hidden skill with drift, two-state form, mastery, champion strengths, matchmaking on a noisy
-rating), so the estimates can be checked against the true values. Results go to
-`results/simulated` or `results/real` (ignored by git): `results.md` (tables), `results.json`
-(all numbers), `calibration.png`, `tilt_by_streak.png`. A run on 80,000 games takes a few minutes.
+rating, daily ladder snapshots), so the estimates can be checked against the true values. The
+results of the simulated league are in [docs/results/simulated](docs/results/simulated).
+Results go to `results/simulated` or `results/real` (ignored by git). A run on 80,000 games takes
+about 15 minutes, 30 with `--profile-delta` (profile likelihood of the tilt penalty). The loader
+also reads any other SQLite database with the same `matches` and `participants` columns.
+
+| File | Content |
+|---|---|
+| `results.md` | all the tables below |
+| `results.json` | every number, for the report |
+| `calibration.png` | predicted against observed win rate |
+| `tilt_by_streak.png` | win rate after 0, 1, 2 and 3+ losses in a row, observed and predicted |
+| `mastery.png` | effect of the number of games already played on the champion |
+| `tilt_example.png` | P(tilted) of one player game by game, with the Viterbi path |
 
 Games are sorted by time and split into warm-up (30%), training (50%) and test (20%). The models
 are fitted on the past only and compared on the test games:
 
 | Model | Adds | Module |
 |---|---|---|
-| M0 | draft: champion at its role and lane matchups | `draft.py`, `linear.py` |
-| M1a | static skill per player (Bradley-Terry) | `skill.py` |
-| M1b | dynamic skill, extended Kalman filter | `filtering.py`, `skill.py` |
-| M2 | champion mastery, one effect per bin of games played on the champion | `features.py` |
-| M2 + rule | observed rule "3 losses in a row" and last result | `features.py` |
-| M3 | hidden form (HMM), filtered jointly with the skill | `filtering.py`, `hmm.py` |
-| Static BN | discrete Bayesian network, naive and learned (BDeu) structure | `bn.py` |
+| M0 | draft: champion at its role and lane matchups | `logistic.py` |
+| M1a | static skill per player (Bradley-Terry) | `logistic.py` |
+| M1b | dynamic skill, extended Kalman filter | `filtering.py` |
+| M1c | rank / LP of the day before as a noisy linear measurement of the skill | `filtering.py` |
+| M2 | champion mastery, one effect per bin of games played on the champion | `data.py`, `pipeline.py` |
+| M2 + rule | observed rule "3 losses in a row" and last result | `data.py`, `pipeline.py` |
+| M3 | hidden form (HMM), filtered jointly with the skill | `filtering.py`, `tilt.py` |
+| Static BN | discrete Bayesian network, naive and learned (BDeu, BIC) structure | `static_bn.py` |
 
-The report gives the test log-loss, accuracy, Brier score and AUC of each model, the log-loss
-gains with paired bootstrap intervals, the mastery effects in win probability points, the tilt
-parameters and the win rate after 0, 1, 2 and 3+ losses in a row. Two checks come with the form
-model: a placebo where each player's results are shuffled (any gain left is not tilt), and Gibbs
-sampling on 2,000 games to check the mean-field approximation used by the filter.
+How each file works, with the equations: [docs/code_guide.md](docs/code_guide.md).
 
-The highest mastery bins, when they hold less than 1% of the slots, are merged into the bin below. The tilt penalty
-and the tilt frequency trade off against each other; their product, the expected penalty, is
-what the data identify, so it is the number to report.
+The report gives:
+
+- the test log-loss, accuracy, Brier score and AUC of each model, and the log-loss gains with
+  paired bootstrap intervals;
+- the BIC of the filtered models on the training games;
+- the mastery effects in win probability points;
+- the tilt parameters, the win rate after a losing streak, the decoded tilt episodes
+  (forward-backward and Viterbi) and, on simulated data, how well they match the true episodes;
+- the structure of the static network and P(blue wins | evidence) by variable elimination;
+- two checks of the form model: a placebo where each player's results are shuffled (any gain
+  left is not tilt), and Gibbs sampling on 2,000 games to check the mean-field approximation
+  used by the filter.
+
+Points to keep in mind when reading the results:
+
+- The tilt penalty and the tilt frequency trade off against each other: from team results alone,
+  "rare but strong" and "frequent but weak" fit almost equally well. Their product, the expected
+  penalty delta * P(tilted), is what the data identify, so it is the number to report.
+- The highest mastery bins, when they hold less than 1% of the slots, are merged into the bin below.
+- The skill variance of a player never goes above its initial value `var0`, so `var0` also sets
+  how much a single game moves the skill (like the K factor of Elo). It is tuned on the training
+  games, for prediction: the best value for prediction is smaller than the true spread of skills.
+- The dynamic models need complete game sequences. On a database collected game by game (a few
+  games per player), the skill, mastery and tilt estimates are not meaningful; only the draft is.
+- The Riot API only gives the current ladder, so the rank / LP of the day before exists only for
+  games played after the first snapshot of the crawler. Before that, M1c is skipped and the static
+  network uses the past win rate as its skill variable.
+- Each LP snapshot is used once per player. Its noise is tuned on the training games: the gap
+  between LP and skill persists from one day to the next, so the tuned noise is larger than the
+  day-to-day noise.
 
 ## Privacy
 

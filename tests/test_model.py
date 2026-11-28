@@ -4,19 +4,28 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy.special import expit
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pgm_data.db import connect
-from pgm_model.bn import DiscreteBN
-from pgm_model.data import ROLES, load_games
-from pgm_model.features import compute_history, mastery_design, mastery_labels, own_result
-from pgm_model.gibbs import _gibbs
-from pgm_model.hmm import forward_backward, viterbi
-from pgm_model.linear import fit_logistic
+from pgm_model.data import (
+    ROLES,
+    Games,
+    compute_history,
+    first_use,
+    load_games,
+    mastery_design,
+    mastery_labels,
+    own_result,
+)
+from pgm_model.filtering import FilterParams, run_filter
+from pgm_model.logistic import fit_logistic
 from pgm_model.simulate import SimConfig, simulate
+from pgm_model.static_bn import CAUSES, fit_network, learn_structure, p_blue_wins, predict
+from pgm_model.tilt import _gibbs, forward_backward, viterbi
 
 A = np.array([[0.1, 0.6], [0.05, 0.3]])
 PI0 = 0.2
@@ -115,36 +124,31 @@ def test_gibbs_matches_forward_backward_on_one_free_chain():
     assert np.allclose(post[f], gamma, atol=0.02)
 
 
-def make_bn():
-    bn = DiscreteBN(["A", "B", "C", "D"], [2, 3, 2, 2])
-    bn.set_parents("B", ["A"])
-    bn.set_parents("C", ["A", "B"])
-    bn.set_parents("D", ["C"])
-    rng = np.random.default_rng(4)
-    data = np.stack([rng.integers(0, k, 500) for k in bn.card], axis=1)
-    return bn.fit(data, ess=2.0)
+def random_network_data(n=20000, seed=4):
+    rng = np.random.default_rng(seed)
+    states = {"Draft": [0, 1], "Skill": [0, 1], "Mastery": [0, 1], "TiltRule": [0, 1, 2], "RecentForm": [0, 1, 2],
+              "Win": [0, 1]}
+    data = pd.DataFrame({k: rng.integers(0, len(v), n) for k, v in states.items()})
+    data["Win"] = (rng.random(n) < np.where(data["Draft"] == 1, 0.7, 0.4)).astype(int)
+    return data, states
 
 
-def test_variable_elimination_matches_enumeration():
-    bn = make_bn()
-    X = np.array(list(itertools.product(*[range(k) for k in bn.card])))
-    logp = sum(np.log(bn.cpts[c][bn._config_index(X, ps), X[:, c]]) for c, ps in bn.parents.items())
-    joint = np.exp(logp)
-    for target, evidence in (("A", {"D": 1}), ("C", {"B": 2}), ("D", {}), ("B", {"A": 0, "D": 0})):
-        t = bn.index(target)
-        keep = np.all([X[:, bn.index(k)] == v for k, v in evidence.items()], axis=0) if evidence else np.ones(len(X), bool)
-        expected = np.bincount(X[keep, t], weights=joint[keep], minlength=bn.card[t])
-        assert np.allclose(bn.query(target, evidence), expected / expected.sum())
+def test_static_network_predicts_the_dirichlet_posterior_mean():
+    data, states = random_network_data()
+    model = fit_network([(c, "Win") for c in CAUSES], data, states)
+    row = {"Draft": 1, "Skill": 0, "Mastery": 1, "TiltRule": 2, "RecentForm": 0}
+    same = np.all([data[k] == v for k, v in row.items()], axis=0)
+    configs = np.prod([len(states[c]) for c in CAUSES])
+    expected = (data["Win"][same].sum() + 1 / (2 * configs)) / (same.sum() + 1 / configs)
+    assert p_blue_wins(model, row) == pytest.approx(expected)
+    pred = predict(model, data)
+    assert pred[np.flatnonzero(same)[0]] == pytest.approx(expected)
 
 
-def test_bdeu_hill_climbing_finds_the_true_parent():
-    rng = np.random.default_rng(5)
-    a = rng.integers(0, 2, 5000)
-    b = np.where(rng.random(5000) < 0.85, a, 1 - a)
-    c = rng.integers(0, 3, 5000)
-    bn = DiscreteBN(["A", "B", "C"], [2, 2, 3])
-    bn.hill_climb(np.stack([a, b, c], axis=1), kind="bdeu", ess=10.0, sinks=("B",))
-    assert bn.edges() == [("A", "B")]
+def test_structure_search_finds_the_true_parent_of_win():
+    data, states = random_network_data()
+    assert learn_structure(data, states, "bdeu") == [("Draft", "Win")]
+    assert learn_structure(data, states, "bic") == [("Draft", "Win")]
 
 
 def test_simulation_and_history_are_consistent():
@@ -199,6 +203,8 @@ def crawler_db():
                                  (mid, puuid, team, role, 10 * ROLES.index(role) + team // 100, int(team == winner)))
         conn.execute("INSERT INTO ladder_snapshots (snapshot_date, puuid, tier, league_points) "
                      "VALUES ('2026-09-09', 'b-TOP', 'MASTER', 120)")
+        conn.execute("INSERT INTO population_players (puuid, tier, enrolled_at, synced_until) "
+                     "VALUES ('b-TOP', 'MASTER', 0, ?)", ((day + 5_000_000) // 1000,))
         conn.commit()
         conn.close()
         yield path
@@ -210,5 +216,27 @@ def test_loader_reads_a_crawler_database(crawler_db):
     assert g.y.tolist() == [1, 0]
     assert g.time[1] - g.time[0] == pytest.approx(1.0)
     assert [g.player_ids[i] for i in g.player[0]] == [f"b-{r}" for r in ROLES] + [f"r-{r}" for r in ROLES]
-    assert g.lp[0, 0] == 120
+    assert g.lp[0, 0] == 120 and g.lp[1, 0] == 120
     assert np.isnan(g.lp[0, 1:]).all()
+    assert g.lp_new[:, 0].tolist() == [True, False]
+    assert g.complete[:, 0].tolist() == [True, False]
+    assert not g.complete[:, 1:].any()
+
+
+def test_first_use_flags_each_snapshot_once():
+    player = np.array([[0, 1], [0, 1], [1, 0]])
+    key = np.array([[5.0, 5.0], [5.0, 6.0], [6.0, 7.0]])
+    valid = np.array([[True, False], [True, True], [True, True]])
+    assert first_use(player, key, valid).tolist() == [[True, False], [False, True], [False, True]]
+
+
+def test_lp_snapshot_is_a_linear_gaussian_measurement_of_skill():
+    player = np.arange(20).reshape(2, 10)
+    lp = np.full((2, 10), np.nan)
+    lp[0, 0] = 1.0
+    g = Games(time=np.array([0.0, 1.0]), y=np.array([1, 0], dtype=np.int8), player=player,
+              champ=player.copy(), lp=lp, n_players=20, n_champs=20, lp_new=np.isfinite(lp))
+    res = run_filter(g, compute_history(g), np.zeros(2), FilterParams(var0=0.2, tau2_game=0.0, lp=(0.0, 1.0, 0.2)))
+    assert res.mu_pre[0, 0] == pytest.approx(0.5)
+    assert res.var_pre[0, 0] == pytest.approx(0.1)
+    assert res.mu_pre[0, 1] == 0.0

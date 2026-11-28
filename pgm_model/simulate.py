@@ -2,8 +2,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .data import Games
-from .features import MASTERY_EDGES
+from .data import MASTERY_EDGES, Games, first_use
 
 
 @dataclass
@@ -69,6 +68,10 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
     true_skill = np.empty((n, 10))
     true_z = np.empty((n, 10), dtype=np.int64)
 
+    lp_day = np.empty((n, 10))
+    day = -1
+    snapshot = np.full(P, np.nan)
+
     t = 0.0
     dt = 1.0 / cfg.games_per_hour
     for g in range(n):
@@ -77,6 +80,9 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
         while len(avail) < 10:
             t += dt
             avail = np.flatnonzero((online_at <= t) & (busy_until <= t))
+        if int(t // 24) != day:
+            day = int(t // 24)
+            snapshot = 500.0 + cfg.lp_scale * mmr + rng.normal(0.0, cfg.lp_noise, P)
         order = avail[np.argsort(mmr[avail] + rng.normal(0.0, cfg.mm_noise, len(avail)))]
         start = rng.integers(0, len(order) - 9)
         ten = rng.permutation(order[start:start + 10])
@@ -98,7 +104,8 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
             perf[s] = skill[i] + m - cfg.delta * z[i] + theta[c]
             player[g, s], champ[g, s] = i, c
             true_skill[g, s], true_z[g, s] = skill[i], z[i]
-            lp[g, s] = 500.0 + cfg.lp_scale * mmr[i] + rng.normal(0.0, cfg.lp_noise)
+            lp[g, s] = snapshot[i] if day > 0 else np.nan
+            lp_day[g, s] = day
 
         logit = cfg.side + perf[:5].sum() - perf[5:].sum()
         y[g] = int(rng.random() < 1.0 / (1.0 + np.exp(-logit)))
@@ -115,5 +122,6 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
                 online_at[i] = t + cfg.game_hours + rng.exponential(cfg.offline_mean_h)
 
     games = Games(time=time, y=y, player=player, champ=champ, lp=lp, n_players=P, n_champs=C,
-                  player_ids=np.arange(P), champ_ids=np.arange(C))
+                  player_ids=np.arange(P), champ_ids=np.arange(C),
+                  lp_new=first_use(player, lp_day, np.isfinite(lp)))
     return games, SimTruth(skill=true_skill, z=true_z, champ_strength=theta, config=cfg)

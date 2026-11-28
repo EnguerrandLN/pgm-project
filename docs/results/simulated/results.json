@@ -1,0 +1,559 @@
+{
+  "n_games": 80000,
+  "n_players": 3000,
+  "data": {
+    "games": 80000,
+    "players": 3000,
+    "champions": 60,
+    "days_covered": 66.71416666661808,
+    "blue_win_rate": 0.5177375,
+    "games_per_player_median": 266.0,
+    "games_per_player_p90": 314.0,
+    "games_per_player_max": 393,
+    "players_with_20_games_or_more": 3000,
+    "slots_with_a_previous_game": 0.99625,
+    "slots_after_a_break_over_2h": 0.2798042659974906,
+    "slots_after_0_1_2_3plus_losses": [
+      0.4999535759096612,
+      0.24781179422835634,
+      0.12383939774153074,
+      0.1283952321204517
+    ],
+    "slots_first_game_on_the_champion": 0.1810625,
+    "slots_with_rank_lp": 0.9857625,
+    "slots_with_a_new_lp_snapshot": 0.1822375
+  },
+  "split": {
+    "warmup": 24000,
+    "train": 40000,
+    "test": 16000
+  },
+  "test_metrics": {
+    "M0 draft": {
+      "logloss": 0.6763330692103942,
+      "accuracy": 0.5784375,
+      "brier": 0.24173367718321193,
+      "auc": 0.6018339493568948
+    },
+    "M1a static skill": {
+      "logloss": 0.6765141938921682,
+      "accuracy": 0.575875,
+      "brier": 0.24179154786138995,
+      "auc": 0.6032560581956934
+    },
+    "M1b dynamic skill": {
+      "logloss": 0.6739175299374058,
+      "accuracy": 0.58125,
+      "brier": 0.24056009154415348,
+      "auc": 0.6092716248678657
+    },
+    "M2 + mastery": {
+      "logloss": 0.6709109535085144,
+      "accuracy": 0.5850625,
+      "brier": 0.23911900410337922,
+      "auc": 0.617891967419591
+    },
+    "M2 + tilt rule": {
+      "logloss": 0.6708692503389468,
+      "accuracy": 0.585,
+      "brier": 0.23908580057992054,
+      "auc": 0.618273623228816
+    },
+    "M3 + hidden form": {
+      "logloss": 0.6695965535437285,
+      "accuracy": 0.588375,
+      "brier": 0.23848971944994113,
+      "auc": 0.6209757050777565
+    },
+    "Static BN (naive structure)": {
+      "logloss": 0.6807027993637602,
+      "accuracy": 0.575625,
+      "brier": 0.2436129411311813,
+      "auc": 0.5989908965989054
+    },
+    "Static BN (learned structure)": {
+      "logloss": 0.6767377193982329,
+      "accuracy": 0.5756875,
+      "brier": 0.24187380276676554,
+      "auc": 0.603110990522386
+    }
+  },
+  "logloss_gain_vs_draft_and_controls": {
+    "M1a static skill": {
+      "gain": -0.00018112468177389158,
+      "low": -0.0019936776962843792,
+      "high": 0.0015997165882179964
+    },
+    "M1b dynamic skill": {
+      "gain": 0.002415539272988466,
+      "low": 0.0013043980807296233,
+      "high": 0.003532271696484336
+    },
+    "M2 + mastery": {
+      "gain": 0.005422115701879855,
+      "low": 0.0038292145364398904,
+      "high": 0.007083437938406001
+    },
+    "M2 + tilt rule": {
+      "gain": 0.005463818871447355,
+      "low": 0.0037201611363115194,
+      "high": 0.007269500045305026
+    },
+    "M3 + hidden form": {
+      "gain": 0.00673651566666567,
+      "low": 0.004898816951427675,
+      "high": 0.008539586575876574
+    },
+    "Static BN (naive structure)": {
+      "gain": -0.0043697301533659905,
+      "low": -0.006822361908220383,
+      "high": -0.0018527550544591691
+    },
+    "Static BN (learned structure)": {
+      "gain": -0.00040465018783884257,
+      "low": -0.0018960651378757808,
+      "high": 0.0011049884041005463
+    },
+    "M3 vs M2": {
+      "gain": 0.0013143999647858141,
+      "low": 0.00043133718088121236,
+      "high": 0.0021671693039239446
+    },
+    "M2 + tilt rule vs M2": {
+      "gain": 4.1703169567500195e-05,
+      "low": -0.0005466793461934214,
+      "high": 0.0006582664058537787
+    }
+  },
+  "bic_on_training_games": {
+    "M1b dynamic skill": {
+      "train_loglik": -26845.432897604413,
+      "parameters": 3,
+      "delta_bic_vs_m1b": 0.0
+    },
+    "M2 + mastery": {
+      "train_loglik": -26685.88130932311,
+      "parameters": 6,
+      "delta_bic_vs_m1b": -287.3132723633148
+    },
+    "M2 + tilt rule": {
+      "train_loglik": -26655.29337777859,
+      "parameters": 8,
+      "delta_bic_vs_m1b": -327.2958659861626
+    },
+    "M3 + hidden form": {
+      "train_loglik": -26617.998594758494,
+      "parameters": 12,
+      "delta_bic_vs_m1b": -359.4988930939731
+    }
+  },
+  "skill_filter": {
+    "var0": 0.01,
+    "tau2_game": 0.0,
+    "tau2_hour": 0.0001
+  },
+  "lp_measurement": {
+    "used": false,
+    "alpha": 502.5902867653422,
+    "beta_lp_per_skill_unit": 1770.3914568503214,
+    "lp_noise_sd": 27.971057324815455,
+    "observations": 73889
+  },
+  "mastery_reference": "20+ games",
+  "mastery_effect": {
+    "0 games": {
+      "logit": -0.17586868765957833,
+      "win_prob_points": -4.385419669646984
+    },
+    "1-4 games": {
+      "logit": -0.06963756887384931,
+      "win_prob_points": -1.7402360216042523
+    },
+    "5-19 games": {
+      "logit": -0.0033548158068552837,
+      "win_prob_points": -0.0838703165095045
+    },
+    "20+ games": {
+      "logit": 0.0,
+      "win_prob_points": 0.0
+    }
+  },
+  "tilt_rule_logit": {
+    "3+ losses in a row": -0.023470524881001018,
+    "won last game": 0.042530665673333294
+  },
+  "hidden_form": {
+    "delta": 0.3358583463245304,
+    "win_prob_points_one_tilted_player": -8.31841162573329,
+    "p_tilt_after_loss": {
+      "from normal": 0.16943965079930787,
+      "from tilted": 0.7381955117669521
+    },
+    "p_tilt_after_win": {
+      "from normal": 9.46838777323114e-07,
+      "from tilted": 0.21533869309612486
+    },
+    "pi0_after_break": 2.655005068886951e-92,
+    "fit": {
+      "train_logloss": 0.6654499648689624,
+      "evaluations": 400
+    },
+    "baum_welch_from_the_optimum": [
+      {
+        "iteration": 1,
+        "a_loss": [
+          0.1694575274260338,
+          0.7382264983740376
+        ],
+        "a_win": [
+          5.655026465847626e-06,
+          0.21552316204370586
+        ],
+        "pi0": 5.538049166800503e-06,
+        "chain_loglik": -425564.53797308815
+      },
+      {
+        "iteration": 2,
+        "a_loss": [
+          0.16947534962256403,
+          0.7382573467589088
+        ],
+        "a_win": [
+          1.0360163839439856e-05,
+          0.21570752278578897
+        ],
+        "pi0": 1.1077537026058172e-05,
+        "chain_loglik": -425564.508414899
+      },
+      {
+        "iteration": 3,
+        "a_loss": [
+          0.16949311760074176,
+          0.7382880575579842
+        ],
+        "a_win": [
+          1.506225158088678e-05,
+          0.2158917751036859
+        ],
+        "pi0": 1.661846715591842e-05,
+        "chain_loglik": -425564.47893666464
+      },
+      {
+        "iteration": 4,
+        "a_loss": [
+          0.16951083157156133,
+          0.7383186314045943
+        ],
+        "a_win": [
+          1.9761290370386775e-05,
+          0.21607591877962073
+        ],
+        "pi0": 2.2160843126399932e-05,
+        "chain_loglik": -425564.4495381149
+      }
+    ]
+  },
+  "tilt_by_losing_streak_test": [
+    {
+      "losses_in_a_row": "0",
+      "n": 79956,
+      "observed_win_rate": 0.503251788483666,
+      "p_tilted": 0.011530714251480364,
+      "penalty_logit": 0.00387268662044289,
+      "true_penalty_logit": 0.018805342938616243,
+      "M2": 0.5000014378936527,
+      "M3": 0.5058072562577187
+    },
+    {
+      "losses_in_a_row": "1",
+      "n": 39731,
+      "observed_win_rate": 0.5008683395837004,
+      "p_tilted": 0.12644704996775943,
+      "penalty_logit": 0.042468297099786945,
+      "true_penalty_logit": 0.05481865545795475,
+      "M2": 0.5010486237130668,
+      "M3": 0.4978809478470064
+    },
+    {
+      "losses_in_a_row": "2",
+      "n": 19835,
+      "observed_win_rate": 0.49231157045626417,
+      "p_tilted": 0.17998004201768453,
+      "penalty_logit": 0.06044779928347902,
+      "true_penalty_logit": 0.07169145449962187,
+      "M2": 0.500998877584166,
+      "M3": 0.4938328996427853
+    },
+    {
+      "losses_in_a_row": "3+",
+      "n": 20478,
+      "observed_win_rate": 0.493065729075105,
+      "p_tilted": 0.21013721986598075,
+      "penalty_logit": 0.07057633916542255,
+      "true_penalty_logit": 0.07885535696845396,
+      "M2": 0.4969923540457721,
+      "M3": 0.4874104656379425
+    }
+  ],
+  "tilt_decoding": {
+    "share_of_slots_decoded_tilted": 0.0,
+    "episodes": 0,
+    "mean_episode_length": 0.0,
+    "mean_smoothed_p_tilted": 0.0869729134670318,
+    "slots_with_smoothed_p_tilted_over_0.5": 5.875e-05,
+    "true_share_tilted": 0.10610625,
+    "true_episodes": 49226,
+    "true_mean_episode_length": 1.724393613131272,
+    "true_share_tilted_in_top_10pct_smoothed": 0.305775,
+    "auc_smoothed_p_tilted_vs_truth": 0.7611912549761805,
+    "auc_filtered_p_tilted_vs_truth": 0.7555587016404389,
+    "viterbi_precision": NaN,
+    "viterbi_recall": 0.0
+  },
+  "static_bn": {
+    "skill_variable": "rank / LP",
+    "naive_structure_bdeu": -448986.7265156904,
+    "learned_structure_bdeu": -441857.46972646203,
+    "naive_structure_bic": -448657.6151169866,
+    "learned_structure_bic": -441926.1832315544,
+    "learned_edges": [
+      [
+        "Draft",
+        "Win"
+      ],
+      [
+        "Mastery",
+        "Win"
+      ],
+      [
+        "RecentForm",
+        "Skill"
+      ],
+      [
+        "Skill",
+        "Mastery"
+      ],
+      [
+        "TiltRule",
+        "RecentForm"
+      ],
+      [
+        "TiltRule",
+        "Skill"
+      ]
+    ],
+    "learned_edges_with_bic": [
+      [
+        "Draft",
+        "Win"
+      ],
+      [
+        "Mastery",
+        "Win"
+      ],
+      [
+        "RecentForm",
+        "Skill"
+      ],
+      [
+        "RecentForm",
+        "TiltRule"
+      ],
+      [
+        "Skill",
+        "Mastery"
+      ],
+      [
+        "Skill",
+        "TiltRule"
+      ]
+    ],
+    "p_blue_win_by_bin": {
+      "Draft": [
+        0.38112328989755817,
+        0.4583654553131309,
+        0.5280805358679987,
+        0.5735845456090232,
+        0.6527455947176677
+      ],
+      "Skill": [
+        0.5189790142608588,
+        0.5191095837314711,
+        0.5181506930124221,
+        0.5187227801424781,
+        0.5189373502581485
+      ],
+      "Mastery": [
+        0.47592608075115567,
+        0.5167338108404806,
+        0.5632185912236982
+      ],
+      "TiltRule": [
+        0.5187908673618602,
+        0.5187730962476438,
+        0.5187781138661257
+      ],
+      "RecentForm": [
+        0.5187716269800974,
+        0.5187798395480074,
+        0.5187882339236319
+      ]
+    },
+    "p_blue_win_combined_evidence": {
+      "blue: more players on 3+ losses and lower mastery": 0.47592608075115567,
+      "blue: fewer players on 3+ losses and higher mastery": 0.5632185912236982,
+      "blue: weaker draft, more players on 3+ losses": 0.3811200722316721
+    }
+  },
+  "delta_profile": {
+    "fitted_delta": 0.3358583463245304,
+    "fitted_train_loglik": -26617.998594758494,
+    "rows": [
+      {
+        "delta": 0.1,
+        "train_logloss": 0.665476974999848,
+        "train_loglik": -26619.078999993922,
+        "mean_p_tilted": 0.3107648682382775,
+        "expected_penalty": 0.03107648682382775,
+        "a_loss": [
+          0.5827844804578093,
+          0.997637718112863
+        ],
+        "a_win": [
+          8.836509440583947e-06,
+          0.4325413622827265
+        ],
+        "pi0": 0.016257270879418126,
+        "loglik_minus_best": -5.248153301417915
+      },
+      {
+        "delta": 0.2,
+        "train_logloss": 0.6653457711673126,
+        "train_loglik": -26613.830846692505,
+        "mean_p_tilted": 0.20572574986440667,
+        "expected_penalty": 0.04114514997288134,
+        "a_loss": [
+          0.2793624518768503,
+          0.97785384189509
+        ],
+        "a_win": [
+          0.0001046127348214708,
+          0.4784685849680127
+        ],
+        "pi0": 0.056511803853813825,
+        "loglik_minus_best": 0.0
+      },
+      {
+        "delta": 0.4,
+        "train_logloss": 0.6653974310256127,
+        "train_loglik": -26615.897241024508,
+        "mean_p_tilted": 0.09192872362183958,
+        "expected_penalty": 0.03677148944873584,
+        "a_loss": [
+          0.13636249476081058,
+          0.7912173766268583
+        ],
+        "a_win": [
+          7.643725701099191e-17,
+          0.48673170730986903
+        ],
+        "pi0": 0.013065957670314824,
+        "loglik_minus_best": -2.066394332003256
+      },
+      {
+        "delta": 0.8,
+        "train_logloss": 0.6655044756580668,
+        "train_loglik": -26620.179026322672,
+        "mean_p_tilted": 0.041402018947741426,
+        "expected_penalty": 0.03312161515819314,
+        "a_loss": [
+          0.06680055694254607,
+          0.650633835908712
+        ],
+        "a_win": [
+          1.554298182392499e-18,
+          0.5539635312303913
+        ],
+        "pi0": 1.881386707909835e-16,
+        "loglik_minus_best": -6.348179630167579
+      },
+      {
+        "delta": 1.6,
+        "train_logloss": 0.6657207826113274,
+        "train_loglik": -26628.831304453095,
+        "mean_p_tilted": 0.020659730517246736,
+        "expected_penalty": 0.03305556882759478,
+        "a_loss": [
+          0.03344907348535872,
+          0.5437342504370765
+        ],
+        "a_win": [
+          8.268019425977565e-16,
+          0.8114861730740828
+        ],
+        "pi0": 4.654924542028174e-13,
+        "loglik_minus_best": -15.000457760590507
+      },
+      {
+        "delta": 3.2,
+        "train_logloss": 0.6659836769235981,
+        "train_loglik": -26639.347076943923,
+        "mean_p_tilted": 0.011225376467848628,
+        "expected_penalty": 0.035921204697115613,
+        "a_loss": [
+          0.019789609252944037,
+          0.4823863052131995
+        ],
+        "a_win": [
+          0.0,
+          0.9999998468552543
+        ],
+        "pi0": 1.8980525015344483e-153,
+        "loglik_minus_best": -25.516230251418165
+      }
+    ]
+  },
+  "placebo": {
+    "test_logloss": 0.6701551891861407,
+    "gain_of_real_order_over_placebo": {
+      "gain": 0.0005586356424121613,
+      "low": -0.0001228823118653971,
+      "high": 0.001256223684656344
+    },
+    "delta": 1.1653592102728472,
+    "p_tilt_after_loss": [
+      0.038847608850232106,
+      0.47508605974764656
+    ],
+    "p_tilt_after_win": [
+      0.013832848319989132,
+      0.5198853193310666
+    ]
+  },
+  "gibbs_check": {
+    "slots": 20000,
+    "correlation_gibbs_vs_mean_field": 0.9676706767856532,
+    "mean_abs_difference": 0.01565635858980125
+  },
+  "simulation_truth": {
+    "delta": 0.4,
+    "a_loss": [
+      0.15,
+      0.7
+    ],
+    "a_win": [
+      0.02,
+      0.4
+    ],
+    "pi0": 0.03,
+    "mastery_w_relative_to_reference": {
+      "0 games": -0.25,
+      "1-4 games": -0.1,
+      "5-19 games": -0.03
+    },
+    "skill_correlation_filtered_vs_true": 0.7426328228086062,
+    "skill_correlation_without_lp": 0.738876102070866,
+    "mean_p_tilted_when_truly_tilted": 0.18863646770528306,
+    "mean_p_tilted_when_not_tilted": 0.0748932016322868
+  }
+}
