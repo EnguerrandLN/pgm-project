@@ -97,6 +97,16 @@ class DraftModel:
         return self.coef_[: self.n_champs * 5].reshape(self.n_champs, 5)
 
 
+def cross_fitted_draft(g: Games, fit: np.ndarray, n_folds: int = 5) -> tuple[DraftModel, np.ndarray]:
+    draft = DraftModel().fit(g, fit)
+    d = draft.logit(g)
+    for fold in np.array_split(np.flatnonzero(fit), n_folds):
+        others = fit.copy()
+        others[fold] = False
+        d[fold] = DraftModel().fit(g, others).logit(g)[fold]
+    return draft, d
+
+
 class StaticSkill:
 
     def __init__(self, l2_grid=(1.0, 3.0, 10.0, 30.0)):

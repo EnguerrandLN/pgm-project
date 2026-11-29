@@ -1,3 +1,4 @@
+import dataclasses
 import itertools
 import sys
 import tempfile
@@ -24,7 +25,7 @@ from pgm_model.data import (
     own_result,
 )
 from pgm_model.filtering import FilterParams, run_filter
-from pgm_model.logistic import fit_logistic
+from pgm_model.logistic import cross_fitted_draft, fit_logistic
 from pgm_model.simulate import SimConfig, simulate
 from pgm_model.static_bn import CAUSES, fit_network, learn_structure, p_blue_wins, predict
 from pgm_model.tilt import _gibbs, forward_backward, viterbi
@@ -151,6 +152,18 @@ def test_structure_search_finds_the_true_parent_of_win():
     data, states = random_network_data()
     assert learn_structure(data, states, "bdeu") == [("Draft", "Win")]
     assert learn_structure(data, states, "bic") == [("Draft", "Win")]
+
+
+def test_cross_fitted_draft_logit_ignores_the_results_of_its_own_block():
+    g, _ = simulate(SimConfig(n_players=300, n_games=2000, seed=3))
+    fit = np.arange(len(g)) < 1600
+    block = np.array_split(np.flatnonzero(fit), 5)[2]
+    _, d = cross_fitted_draft(g, fit)
+    y = g.y.copy()
+    y[block] = 1 - y[block]
+    _, d_flipped = cross_fitted_draft(dataclasses.replace(g, y=y), fit)
+    assert np.allclose(d[block], d_flipped[block])
+    assert not np.allclose(d[~fit], d_flipped[~fit])
 
 
 def test_simulation_and_history_are_consistent():

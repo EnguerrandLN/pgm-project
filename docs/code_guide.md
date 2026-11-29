@@ -53,6 +53,13 @@ matchup seen in the data) and picks the penalty on the most recent 20% of the fi
 `StaticSkill` (M1a) adds one fixed skill per player on top of the draft (Bradley-Terry).
 `fit_logistic` is reused for the mastery and tilt rule weights.
 
+`cross_fitted_draft`: the draft model has about a thousand weights, so on the games it was
+fitted on its predictions are too confident (on the real data, log-loss 0.666 on its own
+training games against 0.693 on new games). Every later model is fitted on top of the draft
+logit, and would learn from that overconfident term. So the fitting games are split into 5
+blocks in time order and each block gets the logit of a draft model fitted without it; the test
+games get the model fitted on all the fitting games.
+
 ## Step 2: static Bayesian network (`static_bn.py`)
 
 All variables are observed and discretized: draft score (5 bins), skill (rank / LP, or past win

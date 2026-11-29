@@ -23,7 +23,7 @@ from .data import (
 )
 from .evaluate import bic_table, describe_games, logloss, metrics, paired_bootstrap, tilt_table, write_outputs
 from .filtering import fit_lp_measurement, run_filter, tune_skill_filter
-from .logistic import DraftModel, StaticSkill, fit_logistic
+from .logistic import StaticSkill, cross_fitted_draft, fit_logistic
 from .simulate import SimTruth
 from .static_bn import run_static_bn
 from .tilt import baum_welch, decode_tilt, fit_tilt, gibbs_tilt, profile_delta, shuffled_prev_res, tilt_example
@@ -45,9 +45,8 @@ def run_pipeline(g: Games, out_dir: Path | None = None, em_iter: int = 4, placeb
     n_params: dict[str, int] = {}
     log(f"{len(g)} games, {g.n_players} players, {g.n_champs} champions")
 
-    log("M0: draft (log-linear model, MAP)")
-    draft = DraftModel().fit(g, fit)
-    d = draft.logit(g)
+    log("M0: draft (log-linear model, MAP, cross-fitted on the fitting games)")
+    _, d = cross_fitted_draft(g, fit)
     preds["M0 draft"] = expit(d)
 
     log("M1a: static skill (Bradley-Terry, MAP)")
