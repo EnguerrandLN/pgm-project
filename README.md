@@ -15,23 +15,41 @@ short-term form (tilt). The proposal is in [docs/proposal_team_03.pdf](docs/prop
 
 ## Model
 
-![Model](docs/model_graph.png)
+The graph (`docs/final_graph.drawio`) has four boxes. Each chain is learned on its own
+observations with the EM algorithm of the course, then the match network combines what the
+chains infer before the game.
 
-Skill and form are hidden and linked to the previous game of the same player; rank and LP are a
-noisy measurement of skill. The pieces of the model and the course chapters they rely on:
+| Box | Nodes | Model | Learning | Inference | Module |
+|---|---|---|---|---|---|
+| Draft score | D(n) | log-linear model: champion at its role, lane matchups | MAP (L2 logistic regression), cross-fitted | | `logistic.py` |
+| TrueSkill | S(i,n), S_B(n), S_R(n) | state space model: S(i,n) = A_s S(i,n-1) + noise(Q_s); the result Y(n) is observed through S_B(n) - S_R(n) | EM: extended Kalman filter and RTS smoother (E step), closed form A_s, Q_s, Sigma0 (M step), 3 restarts | extended Kalman filter | `skill_ssm.py`, `kalman.py` |
+| Form HMM | Z(i,n), Delta(i,n), G(i,n), Y(n), D(i,n) | hidden Markov model with 2 states (normal, tilted); a gap Delta over 2 hours starts a new session from pi_z; emissions gold/min, result, deaths/min | Baum-Welch (EM), 5 random restarts | forward algorithm (P(tilted) before the game), forward-backward and Viterbi for decoding | `form_hmm.py` |
+| Mastery SSM | M(i,c,n), A(i,c,n) | state space model: M = lifetime games of player i on champion c, + 1 per game; observation = mastery points at a snapshot = C_m M + noise(R_m) | EM: Kalman filter and RTS smoother, closed form C_m, R_m, Sigma0, 3 restarts | Kalman filter | `mastery_ssm.py`, `kalman.py` |
+| Match BN | P(i,n), T_B(n), Y(n) | P = f(S, Z, M), T = sum over the team, Y = g(T_B, T_R, D) | candidate functions: P linear or with mastery bins, Y logistic regression or random forest; the best on a validation set | | `match_bn.py` |
 
-| Part | Model | Course | Method |
-|---|---|---|---|
-| Draft | log-linear model (champion at its role, lane matchups) | lec09 | MAP estimation (L2 logistic regression) |
-| Skill | state space model, `S_k = S_{k-1} + noise` | lec15-16 | extended Kalman filter |
-| Mastery | effect per number of games played on the champion | lec07-08 | MAP estimation |
-| Form | hidden Markov model with 2 states (normal, tilted) | lec10, lec17 | forward-backward, Baum-Welch (EM), Viterbi |
-| Loops between players | one chain per player, coupled through the results | lec12, lec14 | filtering with a structured mean-field approximation, checked with Gibbs sampling |
-| Static baseline | discrete Bayesian network (the static version of the graph) | lec05, lec07-08, lec11 | BDeu and BIC structure search, Dirichlet parameters, variable elimination (pgmpy) |
-| Model comparison | all of the above | lec11 | held-out log-likelihood, BIC |
+Choices made when coding the graph:
 
-Baselines to beat: the draft alone, the observed rule "tilted after 3 losses in a row" instead of
-the hidden form, and the static model where skill is the rank.
+- Inference before game n only uses what is known before game n: the filters (Kalman, forward),
+  never the smoothers. The smoothers are only used inside EM, on the training games.
+- The skill is observed through the results (TrueSkill), not through the LP: the Riot API only
+  gives the current ladder, so the LP of past games is unknown. The observation is a logistic
+  function of S_B - S_R, so the Kalman filter is linearized (extended Kalman filter); its noise
+  fixes the unit of the skill, so there is no C_s or R_s to learn.
+- Gold/min and deaths/min depend on the role and on the result of the game. They are compared
+  with the same role and result, then with the player's own average over their previous games,
+  and cut in three levels (low, middle, high). Otherwise the two states would separate supports
+  from carries, wins from losses, or good from bad players, instead of normal from tilted.
+  Tilted is the state with the lower gold and higher deaths.
+- Mastery: the count of games is exact, so an SSM observing it degenerates (R_m goes to 0). The
+  noisy measurement is the mastery points, observed at each snapshot. A_m = 1, b_m = 1 game per
+  game and Q_m = 0 because M counts games; EM learns C_m (mastery points per game), R_m and the
+  spread Sigma0 of the experience before the first game in the data. Its mean mu0 is set to 0:
+  before any snapshot the estimate is then the games seen since the start of the data, and the
+  first snapshot corrects it. C_m is initialised with the ratio points gained / games played
+  between two snapshots.
+- Placebo for the form: each emission is replaced by the one of a random earlier (or the same)
+  game of the same player. This keeps what is known about the player and removes the order of
+  the games; if the real order does not beat it, the form is not short-term.
 
 ## Repository layout
 
@@ -81,7 +99,9 @@ Rules:
 - `.env` is ignored by git. Never commit a key, never paste it in an issue or a chat:
   a key pushed once stays readable in the history.
 - A development key expires every 24 hours. When it expires, the crawler pauses by itself;
-  paste the new key in `.env` and it resumes within a minute, no restart needed.
+  paste the new key in `.env` and it resumes within a minute, no restart needed. If Riot
+  rejects a key that is in fact valid (for example a key saved just after its creation), the
+  crawler tests it again every 5 minutes and resumes once it is accepted.
   For a collection over several weeks, a personal key from the developer portal avoids this.
 - One crawler per key: two crawlers sharing a key split its rate limit and slow each other down.
 
@@ -108,7 +128,7 @@ takes them again for every tracked player whose last snapshot is more than 7 day
 11,000 requests, so 4 hours on a development key, during which no game is downloaded); new
 players get one when they are enrolled. `--mastery-snapshot` takes one by hand for every player
 not fetched in the last 20 hours. The model turns the snapshots into the number of games already
-played on the champion before each game (see below).
+played on the champion before each game (see the mastery SSM above).
 
 The data goes to `data/pgm.db` (SQLite in WAL mode, so it can be read while the crawler runs):
 
@@ -145,75 +165,53 @@ python run_model.py                             # games of data/pgm.db
 python run_model.py --since 2026-09-10 --until 2026-11-01
 ```
 
-Run the simulated version first: the simulated league is generated from the model itself
-(hidden skill with drift, two-state form, mastery, champion strengths, matchmaking on a noisy
-rating, daily ladder snapshots), so the estimates can be checked against the true values. The
+Run the simulated version first: the simulated league is generated with known true values
+(skill with drift, two-state form that lowers gold and raises deaths, mastery points, champion
+strengths, matchmaking on a noisy rating), so the estimates can be checked against the truth. The
 results of the simulated league are in [docs/results/simulated](docs/results/simulated).
-Results go to `results/simulated` or `results/real` (ignored by git). A run on 80,000 games takes
-about 15 minutes, 30 with `--profile-delta` (profile likelihood of the tilt penalty). The loader
-also reads any other SQLite database with the same `matches` and `participants` columns.
+Results go to `results/simulated` or `results/real` (ignored by git). The loader also reads any
+other SQLite database with the same `matches` and `participants` columns.
+
+Games are sorted by time and split into warm-up (30%), training (50%) and test (20%). The three
+chains are learned on the warm-up and training games, the match network on the training games
+(its candidate functions are compared on the last 20% of them), and everything is evaluated on
+the test games.
 
 | File | Content |
 |---|---|
-| `results.md` | all the tables below |
+| `results.md` | learned parameters of each box, test metrics, gains, form after losing streaks |
 | `results.json` | every number, for the report |
+| `em_convergence.png` | log-likelihood at each EM iteration, for each chain and each restart |
+| `gains.png` | test log-loss gain of each part of the graph, with 95% intervals |
 | `calibration.png` | predicted against observed win rate |
-| `tilt_by_streak.png` | win rate after 0, 1, 2 and 3+ losses in a row, observed and predicted |
-| `mastery.png` | effect of the number of games already played on the champion |
+| `tilt_by_streak.png` | win rate and P(tilted) after 0, 1, 2 and 3+ losses in a row |
+| `mastery.png` | effect of the lifetime games on the champion |
 | `tilt_example.png` | P(tilted) of one player game by game, with the Viterbi path |
 
-Games are sorted by time and split into warm-up (30%), training (50%) and test (20%). The models
-are fitted on the past only and compared on the test games:
+The models compared on the test games (each one is the match network with some of its inputs):
 
-| Model | Adds | Module |
-|---|---|---|
-| M0 | draft: champion at its role and lane matchups | `logistic.py` |
-| M1a | static skill per player (Bradley-Terry) | `logistic.py` |
-| M1b | dynamic skill, extended Kalman filter | `filtering.py` |
-| M1c | rank / LP of the day before as a noisy linear measurement of the skill | `filtering.py` |
-| M2 | champion mastery, one effect per bin of games played on the champion since the start of the data | `data.py`, `pipeline.py` |
-| M2b | lifetime experience on the champion, estimated from the mastery snapshots | `data.py`, `pipeline.py` |
-| M2 + rule | observed rule "3 losses in a row" and last result | `data.py`, `pipeline.py` |
-| M3 | hidden form (HMM), filtered jointly with the skill | `filtering.py`, `tilt.py` |
-| Static BN | discrete Bayesian network, naive and learned (BDeu, BIC) structure | `static_bn.py` |
+| Model | Inputs |
+|---|---|
+| D only | draft score |
+| D + S | + TrueSkill |
+| D + S + M | + mastery SSM |
+| D + S + M + Z | + form HMM |
+| D + S + A | computed mastery instead of the mastery SSM |
+| D + S + M + Z (placebo order) | form HMM learned on the placebo sequences |
+| Full model, P ..., Y ... | the four candidate pairs of functions for P and Y |
+| TrueSkill alone | the skill chain's own prediction, without the draft |
 
 How each file works, with the equations: [docs/code_guide.md](docs/code_guide.md).
 
-The report gives:
-
-- the test log-loss, accuracy, Brier score and AUC of each model, and the log-loss gains with
-  paired bootstrap intervals;
-- the BIC of the filtered models on the training games;
-- the mastery effects in win probability points;
-- the tilt parameters, the win rate after a losing streak, the decoded tilt episodes
-  (forward-backward and Viterbi) and, on simulated data, how well they match the true episodes;
-- the structure of the static network and P(blue wins | evidence) by variable elimination;
-- two checks of the form model: a placebo where each player's results are shuffled (any gain
-  left is not tilt), and Gibbs sampling on 2,000 games to check the mean-field approximation
-  used by the filter.
-
 Points to keep in mind when reading the results:
 
-- The tilt penalty and the tilt frequency trade off against each other: from team results alone,
-  "rare but strong" and "frequent but weak" fit almost equally well. Their product, the expected
-  penalty delta * P(tilted), is what the data identify, so it is the number to report.
-- The highest mastery bins, when they hold less than 1% of the slots, are merged into the bin below.
-- Lifetime games on a champion before a game = mastery points at the last snapshot taken before
-  the game / points per ranked game, rounded, + games on the champion since that snapshot. The
-  points per game are calibrated on players with two snapshots and a complete history between
-  them. Points also come from other queues, so this counts games in "ranked game equivalents".
-  M2b is skipped until such a calibration is possible.
-- The skill variance of a player never goes above its initial value `var0`, so `var0` also sets
-  how much a single game moves the skill (like the K factor of Elo). It is tuned on the training
-  games, for prediction: the best value for prediction is smaller than the true spread of skills.
 - The dynamic models need complete game sequences. On a database collected game by game (a few
-  games per player), the skill, mastery and tilt estimates are not meaningful; only the draft is.
-- The Riot API only gives the current ladder, so the rank / LP of the day before exists only for
-  games played after the first snapshot of the crawler. Before that, M1c is skipped and the static
-  network uses the past win rate as its skill variable.
-- Each LP snapshot is used once per player. Its noise is tuned on the training games: the gap
-  between LP and skill persists from one day to the next, so the tuned noise is larger than the
-  day-to-day noise.
+  games per player), the skill and form estimates are not meaningful; only the draft is.
+- EM is run from several starting points (restarts) and the best final log-likelihood is kept;
+  for the TrueSkill chain the E step is approximate (linearized), so its log-likelihood is the
+  one-step-ahead predictive log-likelihood and the best iteration is kept.
+- Only players with a complete history are used to learn the mastery SSM: games missing between
+  two snapshots would bias the points per game.
 
 ## Privacy
 
@@ -225,5 +223,6 @@ figures only show aggregated results, never player identifiers.
 
 - Pull before you start, work on a branch (`git checkout -b my-feature`), open a pull request.
 - Run the tests before pushing: `python -m pytest`. The model tests check the inference
-  algorithms against brute-force enumeration on small cases.
+  algorithms against brute-force enumeration (HMM) and the exact Gaussian posterior (Kalman
+  filter and RTS smoother) on small cases, and that EM never decreases the likelihood.
 - Code, comments and documents in English.

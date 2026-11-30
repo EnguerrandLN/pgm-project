@@ -34,6 +34,9 @@ class SimConfig:
     prior_other_games: float = 0.3
     points_per_game: float = 800.0
     snapshot_days: tuple = (25.0, 45.0)
+    role_gold: tuple = (430.0, 380.0, 450.0, 480.0, 280.0)
+    gold_tilt: float = 40.0
+    deaths_tilt: float = 0.06
     seed: int = 0
 
 
@@ -80,6 +83,11 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
     true_z = np.empty((n, 10), dtype=np.int64)
 
     lp_day = np.empty((n, 10))
+    minutes = rng.uniform(20.0, 38.0, (n, 1)) * np.ones((1, 10))
+    gold = np.empty((n, 10))
+    deaths = np.empty((n, 10))
+    farm_trait = rng.normal(0.0, 25.0, P)
+    death_trait = rng.normal(0.0, 0.03, P)
     lifetime = np.empty((n, 10), dtype=np.int64)
     day = -1
     snapshot = np.full(P, np.nan)
@@ -132,6 +140,10 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
         mmr[ten[5:]] -= cfg.mmr_k * (y[g] - p_mmr)
         for s, i in enumerate(ten):
             won = y[g] if s < 5 else 1 - y[g]
+            gpm = cfg.role_gold[s % 5] + 40.0 * won + farm_trait[i] - cfg.gold_tilt * true_z[g, s] + rng.normal(0.0, 35.0)
+            dpm = 0.24 - 0.08 * won + death_trait[i] + cfg.deaths_tilt * true_z[g, s] + rng.normal(0.0, 0.06)
+            gold[g, s] = max(gpm, 50.0) * minutes[g, s]
+            deaths[g, s] = np.rint(max(dpm, 0.0) * minutes[g, s])
             last_res[i], last_t[i] = won, t
             counts[i, champ[g, s]] += 1
             points[i, champ[g, s]] += cfg.points_per_game * rng.uniform(0.8, 1.2)
@@ -142,5 +154,6 @@ def simulate(cfg: SimConfig = SimConfig()) -> tuple[Games, SimTruth]:
     games = Games(time=time, y=y, player=player, champ=champ, lp=lp, n_players=P, n_champs=C,
                   player_ids=np.arange(P), champ_ids=np.arange(C),
                   lp_new=first_use(player, lp_day, np.isfinite(lp)), synced_until=np.full(P, np.inf),
-                  mastery=pd.concat(snapshots, ignore_index=True) if snapshots else None)
+                  mastery=pd.concat(snapshots, ignore_index=True) if snapshots else None,
+                  gold=gold, deaths=deaths, minutes=minutes)
     return games, SimTruth(skill=true_skill, z=true_z, champ_strength=theta, lifetime_games=lifetime, config=cfg)

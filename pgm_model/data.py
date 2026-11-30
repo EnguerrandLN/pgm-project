@@ -14,7 +14,6 @@ SIGN = np.array([1.0] * 5 + [-1.0] * 5)
 MS_PER_HOUR = 3_600_000.0
 MS_PER_DAY = 86_400_000
 MASTERY_EDGES = (1, 5, 20)
-MASTERY_LABELS = ("0 games", "1-4 games", "5-19 games", "20+ games")
 LIFETIME_EDGES = (1, 5, 20, 100)
 LIFETIME_LABELS = ("0 games", "1-4 games", "5-19 games", "20-99 games", "100+ games")
 
@@ -35,6 +34,9 @@ class Games:
     complete: np.ndarray | None = None
     synced_until: np.ndarray | None = None
     mastery: pd.DataFrame | None = None
+    gold: np.ndarray | None = None
+    deaths: np.ndarray | None = None
+    minutes: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.y)
@@ -65,9 +67,11 @@ def load_games(db_path, since_ms=None, until_ms=None, queue: int = 420) -> Games
         if until_ms is not None:
             where.append(f"{t} < ?")
             params.append(int(until_ms))
+        stats = [c for c in ("gold_earned", "deaths", "time_played") if c in _columns(conn, "participants")]
         df = pd.read_sql_query(
-            f"SELECT m.match_id, {t} AS t, m.winning_team, p.puuid, p.team_id, p.position, p.champion_id "
-            f"FROM matches m JOIN participants p ON p.match_id = m.match_id WHERE {' AND '.join(where)}",
+            f"SELECT m.match_id, {t} AS t, m.winning_team, p.puuid, p.team_id, p.position, p.champion_id"
+            + "".join(f", p.{c}" for c in stats)
+            + f" FROM matches m JOIN participants p ON p.match_id = m.match_id WHERE {' AND '.join(where)}",
             conn,
             params=params,
         )
@@ -151,7 +155,12 @@ def build_games(df: pd.DataFrame, ladder: pd.DataFrame | None = None) -> Games:
     else:
         lp = np.full((n, 10), np.nan)
         lp_new = np.zeros((n, 10), dtype=bool)
+    stat = lambda c: df[c].to_numpy(np.float64).reshape(n, 10) if c in df else None
+    minutes = stat("time_played")
     return Games(
+        gold=stat("gold_earned"),
+        deaths=stat("deaths"),
+        minutes=None if minutes is None else minutes / 60.0,
         time=head["t"].to_numpy(np.float64) / MS_PER_HOUR,
         y=(head["winning_team"].to_numpy() == 100).astype(np.int8),
         player=player_codes.reshape(n, 10).astype(np.int64),
@@ -255,38 +264,16 @@ def own_result(g: Games) -> np.ndarray:
     return np.where(np.arange(10)[None, :] < 5, y, 1.0 - y)
 
 
-def mastery_bin(n_champ, edges=MASTERY_EDGES) -> np.ndarray:
-    return np.digitize(n_champ, edges)
 
 
-def bin_design(bins: np.ndarray, ref: int, available: np.ndarray | None = None) -> np.ndarray:
-    b = np.minimum(bins, ref)
-    ok = np.ones(bins.shape, dtype=bool) if available is None else available
-    return np.stack([team_diff((b == j) & ok) for j in range(ref)], axis=1).reshape(len(bins), ref)
 
 
-def bin_reference(bins: np.ndarray, game_mask: np.ndarray, n_bins: int, available: np.ndarray | None = None,
-                  min_share: float = 0.01) -> int:
-    sel = bins[game_mask] if available is None else bins[game_mask][available[game_mask]]
-    share = np.bincount(sel.ravel(), minlength=n_bins) / max(sel.size, 1)
-    return int(np.flatnonzero(share >= min_share).max())
 
 
-def bin_labels(ref: int, edges=MASTERY_EDGES, labels=MASTERY_LABELS) -> tuple[list[str], str]:
-    lower = 0 if ref == 0 else edges[ref - 1]
-    return list(labels[:ref]), labels[ref] if ref == len(edges) else f"{lower}+ games"
 
 
-def mastery_design(hist: History, ref: int, edges=MASTERY_EDGES) -> np.ndarray:
-    return bin_design(mastery_bin(hist.n_champ, edges), ref)
 
 
-def mastery_labels(ref: int) -> tuple[list[str], str]:
-    return bin_labels(ref)
-
-
-def mastery_reference(hist: History, mask: np.ndarray, min_share: float = 0.01, edges=MASTERY_EDGES) -> int:
-    return bin_reference(mastery_bin(hist.n_champ, edges), mask, len(edges) + 1, min_share=min_share)
 
 
 def last_snapshot_before_game(g: Games) -> tuple[np.ndarray, np.ndarray]:
@@ -350,11 +337,3 @@ def calibrate_points_per_game(g: Games, min_pairs: int = 200) -> dict:
 def lifetime_experience(g: Games, hist: History, points_per_game: float) -> np.ndarray:
     snap_time, snap_points = last_snapshot_before_game(g)
     return np.rint(snap_points / points_per_game) + games_on_champion_since(g, hist, snap_time)
-
-
-def rule_design(hist: History, losses: int = 3) -> np.ndarray:
-    return np.stack([team_diff(hist.streak >= losses), team_diff(hist.prev_res == 1)], axis=1)
-
-
-def past_winrate(hist: History, prior_games: float = 10.0) -> np.ndarray:
-    return (hist.wins + 0.5 * prior_games) / (hist.n_games + prior_games)

@@ -5,7 +5,6 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 from scipy.special import expit
 
@@ -20,46 +19,79 @@ from pgm_model.data import (
     first_use,
     lifetime_experience,
     load_games,
-    mastery_design,
-    mastery_labels,
     own_result,
 )
-from pgm_model.filtering import FilterParams, run_filter
+from pgm_model.form_hmm import (
+    HMMParams,
+    Sequences,
+    baum_welch,
+    form_sequences,
+    forward_backward,
+    placebo_sequences,
+    random_params,
+    viterbi,
+)
+from pgm_model.kalman import SSMParams, build_chains, fit_ssm, kalman_filter, rts_smoother
 from pgm_model.logistic import cross_fitted_draft, fit_logistic
+from pgm_model.mastery_ssm import learn_mastery
+from pgm_model.match_bn import MatchModel
 from pgm_model.simulate import SimConfig, simulate
-from pgm_model.static_bn import CAUSES, fit_network, learn_structure, p_blue_wins, predict
-from pgm_model.tilt import _gibbs, forward_backward, viterbi
+from pgm_model.skill_ssm import SkillParams, run_skill
 
-A = np.array([[0.1, 0.6], [0.05, 0.3]])
-PI0 = 0.2
+PI = np.array([0.7, 0.3])
+A = np.array([[0.8, 0.2], [0.4, 0.6]])
 
 
-def enumerate_chain(lik0, lik1, r, reset, a, pi0):
-    n = len(lik0)
-    total, marg, trans = 0.0, np.zeros(n), np.zeros((2, 2, 2))
+def enumerate_hmm(lik, start, pi, a):
+    n = len(lik)
+    total, marg, xi = 0.0, np.zeros((n, 2)), np.zeros((2, 2))
     best, best_p = None, -1.0
     for zs in itertools.product((0, 1), repeat=n):
         p = 1.0
         for k in range(n):
-            q = pi0 if reset[k] else a[r[k], zs[k - 1]]
-            p *= (q if zs[k] else 1.0 - q) * (lik1[k] if zs[k] else lik0[k])
+            p *= (pi[zs[k]] if start[k] else a[zs[k - 1], zs[k]]) * lik[k, zs[k]]
         total += p
-        marg += p * np.array(zs)
+        marg[np.arange(n), zs] += p
         for k in range(1, n):
-            if not reset[k]:
-                trans[r[k], zs[k - 1], zs[k]] += p
+            if not start[k]:
+                xi[zs[k - 1], zs[k]] += p
         if p > best_p:
             best, best_p = np.array(zs), p
-    return marg / total, trans / total, np.log(total), best
+    return marg / total, xi / total, np.log(total), best
 
 
-def random_chain(rng, n, resets=()):
-    lik0 = rng.uniform(0.2, 0.8, n)
-    lik1 = rng.uniform(0.2, 0.8, n)
-    r = rng.integers(0, 2, n).astype(np.int64)
-    reset = np.zeros(n, dtype=bool)
-    reset[[0, *resets]] = True
-    return lik0, lik1, r, reset
+def sample_hmm(rng, n_chains, length, pi, a, B):
+    obs, start = [], []
+    for _ in range(n_chains):
+        state = rng.choice(2, p=pi)
+        for k in range(length):
+            if k > 0:
+                state = rng.choice(2, p=a[state])
+            start.append(k == 0)
+            obs.append([rng.choice(3, p=B[0, state]), rng.choice(2, p=B[1, state, :2]), rng.choice(3, p=B[2, state])])
+    return np.array(obs, dtype=np.int64), np.array(start), None
+
+
+def gaussian_chain_posterior(y, p: SSMParams):
+    n = len(y)
+    mean, var = np.empty(n), np.empty(n)
+    mean[0], var[0] = p.mu0, p.var0
+    for k in range(1, n):
+        mean[k] = p.a * mean[k - 1] + p.b
+        var[k] = p.a ** 2 * var[k - 1] + p.q
+    cov = np.empty((n, n))
+    for i in range(n):
+        for j in range(n):
+            lo, hi = min(i, j), max(i, j)
+            cov[i, j] = p.a ** (hi - lo) * var[lo]
+    seen = np.flatnonzero(np.isfinite(y))
+    H = np.zeros((len(seen), n))
+    H[np.arange(len(seen)), seen] = p.c
+    S = H @ cov @ H.T + p.r * np.eye(len(seen))
+    K = cov @ H.T @ np.linalg.inv(S)
+    resid = y[seen] - H @ mean
+    loglik = -0.5 * (len(seen) * np.log(2 * np.pi) + np.linalg.slogdet(S)[1] + resid @ np.linalg.solve(S, resid))
+    return mean + K @ resid, cov - K @ H @ cov, loglik
 
 
 def test_logistic_map_recovers_weights():
@@ -71,87 +103,6 @@ def test_logistic_map_recovers_weights():
     w_hat, b_hat = fit_logistic(X, y, off, l2=1e-3)
     assert np.allclose(w_hat, w, atol=0.06)
     assert abs(b_hat - b) < 0.06
-
-
-def test_forward_backward_matches_enumeration():
-    rng = np.random.default_rng(1)
-    chains = [random_chain(rng, 6, resets=(3,)), random_chain(rng, 4)]
-    lik0, lik1, r, reset = (np.concatenate(x) for x in zip(*chains))
-    bounds = np.array([0, 6, 10])
-    gamma, trans, start, loglik = forward_backward(lik0, lik1, r, reset, bounds, A, PI0)
-    exp_trans, exp_loglik = np.zeros((2, 2, 2)), 0.0
-    for (l0, l1, rr, rs), b, e in zip(chains, bounds[:-1], bounds[1:]):
-        marg, tr, ll, _ = enumerate_chain(l0, l1, rr, rs, A, PI0)
-        assert np.allclose(gamma[b:e], marg)
-        exp_trans += tr
-        exp_loglik += ll
-    assert np.allclose(trans, exp_trans)
-    assert np.isclose(loglik, exp_loglik)
-    assert np.isclose(start.sum(), reset.sum())
-
-
-def test_viterbi_matches_enumeration():
-    rng = np.random.default_rng(2)
-    for _ in range(5):
-        lik0, lik1, r, reset = random_chain(rng, 8, resets=(5,))
-        *_, best = enumerate_chain(lik0, lik1, r, reset, A, PI0)
-        assert np.array_equal(viterbi(lik0, lik1, r, reset, A, PI0), best)
-
-
-def test_gibbs_matches_forward_backward_on_one_free_chain():
-    rng = np.random.default_rng(3)
-    n_games, delta = 6, 1.2
-    y = rng.integers(0, 2, n_games).astype(np.int64)
-    base = rng.normal(0.0, 0.5, n_games)
-    scale = rng.uniform(0.7, 1.0, n_games)
-    n_slots = n_games * 10
-    f = np.arange(n_games) * 10
-    free = np.zeros(n_slots, dtype=bool)
-    free[f] = True
-    prev_f = np.full(n_slots, -1, np.int64)
-    next_f = np.full(n_slots, -1, np.int64)
-    prev_f[f[1:]] = f[:-1]
-    next_f[f[:-1]] = f[1:]
-    r = np.zeros(n_slots, np.int64)
-    r[f] = rng.integers(0, 2, n_games)
-    reset = np.zeros(n_slots, dtype=bool)
-    reset[f[[0, 3]]] = True
-    z = np.zeros(n_slots, np.int64)
-
-    post = _gibbs(y, base, scale, np.arange(n_games, dtype=np.int64), delta, A, PI0,
-                  r, reset, prev_f, next_f, free, z, 40000, 2000, 0)
-
-    q = np.stack([expit((base - delta * v) * scale) for v in (0, 1)])
-    lik = np.where(y == 1, q, 1.0 - q)
-    gamma, *_ = forward_backward(lik[0], lik[1], r[f], reset[f], np.array([0, n_games]), A, PI0)
-    assert np.allclose(post[f], gamma, atol=0.02)
-
-
-def random_network_data(n=20000, seed=4):
-    rng = np.random.default_rng(seed)
-    states = {"Draft": [0, 1], "Skill": [0, 1], "Mastery": [0, 1], "TiltRule": [0, 1, 2], "RecentForm": [0, 1, 2],
-              "Win": [0, 1]}
-    data = pd.DataFrame({k: rng.integers(0, len(v), n) for k, v in states.items()})
-    data["Win"] = (rng.random(n) < np.where(data["Draft"] == 1, 0.7, 0.4)).astype(int)
-    return data, states
-
-
-def test_static_network_predicts_the_dirichlet_posterior_mean():
-    data, states = random_network_data()
-    model = fit_network([(c, "Win") for c in CAUSES], data, states)
-    row = {"Draft": 1, "Skill": 0, "Mastery": 1, "TiltRule": 2, "RecentForm": 0}
-    same = np.all([data[k] == v for k, v in row.items()], axis=0)
-    configs = np.prod([len(states[c]) for c in CAUSES])
-    expected = (data["Win"][same].sum() + 1 / (2 * configs)) / (same.sum() + 1 / configs)
-    assert p_blue_wins(model, row) == pytest.approx(expected)
-    pred = predict(model, data)
-    assert pred[np.flatnonzero(same)[0]] == pytest.approx(expected)
-
-
-def test_structure_search_finds_the_true_parent_of_win():
-    data, states = random_network_data()
-    assert learn_structure(data, states, "bdeu") == [("Draft", "Win")]
-    assert learn_structure(data, states, "bic") == [("Draft", "Win")]
 
 
 def test_cross_fitted_draft_logit_ignores_the_results_of_its_own_block():
@@ -189,14 +140,6 @@ def test_simulation_and_history_are_consistent():
             count[i] = count.get(i, 0) + 1
             streak[i] = 0 if won else streak.get(i, 0) + 1
             champ_count[(i, g.champ[k, s])] = champ_count.get((i, g.champ[k, s]), 0) + 1
-
-
-def test_mastery_bins_above_the_reference_are_merged():
-    g, _ = simulate(SimConfig(n_players=200, n_games=600, seed=2))
-    hist = compute_history(g)
-    X = mastery_design(hist, ref=1)
-    assert X.shape == (600, 1)
-    assert mastery_labels(1) == (["0 games"], "1+ games")
 
 
 @pytest.fixture
@@ -245,18 +188,6 @@ def test_first_use_flags_each_snapshot_once():
     assert first_use(player, key, valid).tolist() == [[True, False], [False, True], [False, True]]
 
 
-def test_lp_snapshot_is_a_linear_gaussian_measurement_of_skill():
-    player = np.arange(20).reshape(2, 10)
-    lp = np.full((2, 10), np.nan)
-    lp[0, 0] = 1.0
-    g = Games(time=np.array([0.0, 1.0]), y=np.array([1, 0], dtype=np.int8), player=player,
-              champ=player.copy(), lp=lp, n_players=20, n_champs=20, lp_new=np.isfinite(lp))
-    res = run_filter(g, compute_history(g), np.zeros(2), FilterParams(var0=0.2, tau2_game=0.0, lp=(0.0, 1.0, 0.2)))
-    assert res.mu_pre[0, 0] == pytest.approx(0.5)
-    assert res.var_pre[0, 0] == pytest.approx(0.1)
-    assert res.mu_pre[0, 1] == 0.0
-
-
 def test_mastery_snapshots_give_the_lifetime_games_on_the_champion():
     g, truth = simulate(SimConfig(n_players=300, n_games=6000, snapshot_days=(1.5, 3.0), seed=3))
     calib = calibrate_points_per_game(g, min_pairs=50)
@@ -267,3 +198,132 @@ def test_mastery_snapshots_give_the_lifetime_games_on_the_champion():
     assert after.mean() > 0.3
     assert not after[g.time < 24 * 1.5].any()
     assert np.corrcoef(experience[after], truth.lifetime_games[after])[0, 1] > 0.97
+
+
+def test_forward_backward_and_viterbi_match_enumeration():
+    rng = np.random.default_rng(0)
+    lik = rng.uniform(0.1, 0.9, (7, 2))
+    start = np.array([True, False, False, True, False, False, False])
+    gamma, xi, loglik, _, _ = forward_backward(lik, start, PI, A)
+    marg, xi_exact, loglik_exact, best = enumerate_hmm(lik, start, PI, A)
+    assert np.allclose(gamma, marg)
+    assert np.allclose(xi, xi_exact)
+    assert loglik == pytest.approx(loglik_exact)
+    assert viterbi(lik, start, PI, A).tolist() == best.tolist()
+
+
+def test_forward_prediction_uses_only_the_previous_games():
+    rng = np.random.default_rng(1)
+    lik = rng.uniform(0.1, 0.9, (5, 2))
+    start = np.array([True, False, False, False, False])
+    predicted = forward_backward(lik, start, PI, A)[3]
+    changed = lik.copy()
+    changed[3:] = rng.uniform(0.1, 0.9, (2, 2))
+    assert np.allclose(predicted[:4], forward_backward(changed, start, PI, A)[3][:4])
+    assert np.allclose(predicted[0], PI)
+
+
+def test_baum_welch_increases_the_likelihood_and_recovers_the_transitions():
+    rng = np.random.default_rng(2)
+    B = np.zeros((3, 2, 3))
+    B[0] = [[0.2, 0.3, 0.5], [0.6, 0.3, 0.1]]
+    B[1, :, :2] = [[0.45, 0.55], [0.6, 0.4]]
+    B[2] = [[0.5, 0.3, 0.2], [0.1, 0.3, 0.6]]
+    obs, start, _ = sample_hmm(rng, 400, 30, PI, A, B)
+    p, trace = baum_welch(obs, start, random_params(rng))
+    assert np.all(np.diff(trace) > -1e-6)
+    if p.B[0, 1, 0] < p.B[0, 0, 0]:
+        p = HMMParams(pi=p.pi[::-1], A=p.A[::-1, ::-1], B=p.B[:, ::-1, :])
+    assert np.allclose(p.A, A, atol=0.05)
+    assert np.allclose(p.B[0], B[0], atol=0.05)
+
+
+def test_form_sequences_start_a_session_after_a_break():
+    g, _ = simulate(SimConfig(n_players=300, n_games=1500, seed=4))
+    hist = compute_history(g)
+    seq = form_sequences(g, hist, n_fit=1200)
+    flat_player = g.player.ravel()[seq.order]
+    assert np.all(np.diff(flat_player) >= 0)
+    assert np.array_equal(seq.first, np.r_[True, flat_player[1:] != flat_player[:-1]])
+    assert np.array_equal(seq.start, seq.first | (hist.gap.ravel()[seq.order] > 2.0))
+    assert np.array_equal(seq.obs[:, 1], own_result(g).ravel()[seq.order])
+    assert set(np.unique(seq.obs[:, [0, 2]])) <= {-1, 0, 1, 2}
+
+
+def test_placebo_uses_only_earlier_games_of_the_same_player():
+    first = np.array([True, False, False, False, True, False, False])
+    obs = np.repeat(np.arange(7)[:, None], 3, axis=1)
+    seq = Sequences(order=np.arange(7), obs=obs, start=first.copy(), first=first)
+    for seed in range(20):
+        picked = placebo_sequences(seq, seed).obs[:, 0]
+        assert np.all(picked <= np.arange(7))
+        assert np.all(picked >= np.array([0, 0, 0, 0, 4, 4, 4]))
+
+
+def test_kalman_filter_and_rts_smoother_match_the_exact_gaussian_posterior():
+    p = SSMParams(a=0.9, b=0.5, c=2.0, q=0.3, r=0.5, mu0=1.0, var0=2.0)
+    y = np.array([1.0, np.nan, 3.0, 2.5, np.nan, 4.0])
+    chains = build_chains(np.zeros(len(y), dtype=np.int64))
+    m_pre, v_pre, m_post, v_post, ll = kalman_filter(chains.prev, y, p.a, p.b, p.c, p.q, p.r, p.mu0, p.var0)
+    m_s, v_s, lag = rts_smoother(chains.next, m_pre, v_pre, m_post, v_post, p.a)
+    mean, cov, ll_exact = gaussian_chain_posterior(y, p)
+    assert np.allclose(m_s, mean)
+    assert np.allclose(v_s, np.diag(cov))
+    assert np.allclose(lag[:-1], np.diag(cov, 1))
+    assert ll == pytest.approx(ll_exact)
+
+
+def test_ssm_em_increases_the_likelihood_and_recovers_the_parameters():
+    rng = np.random.default_rng(5)
+    true = SSMParams(a=0.95, b=0.0, c=1.5, q=0.2, r=0.3, mu0=0.5, var0=1.0)
+    n_chains, length = 400, 40
+    x = np.empty((n_chains, length))
+    x[:, 0] = rng.normal(true.mu0, np.sqrt(true.var0), n_chains)
+    for k in range(1, length):
+        x[:, k] = true.a * x[:, k - 1] + rng.normal(0, np.sqrt(true.q), n_chains)
+    y = (true.c * x + rng.normal(0, np.sqrt(true.r), x.shape)).ravel()
+    chains = build_chains(np.repeat(np.arange(n_chains), length))
+    p, trace = fit_ssm(y, chains, SSMParams(a=0.5, c=1.5, q=1.0, r=1.0, mu0=0.0, var0=0.5), fixed=("b", "c"))
+    assert np.all(np.diff(trace) > -1e-6)
+    assert p.a == pytest.approx(true.a, abs=0.02)
+    assert p.q == pytest.approx(true.q, rel=0.15)
+    assert p.r == pytest.approx(true.r, rel=0.15)
+
+
+def test_trueskill_filter_carries_each_skill_to_the_next_game():
+    player = np.tile(np.arange(10), (2, 1))
+    g = Games(time=np.array([0.0, 1.0]), y=np.array([1, 0], dtype=np.int8), player=player, champ=player.copy(),
+              lp=np.full((2, 10), np.nan), n_players=10, n_champs=10)
+    p = SkillParams(a=0.9, q=0.01, var0=0.2)
+    res = run_skill(g, p)
+    assert res.pred[0] == pytest.approx(0.5)
+    assert np.all(res.m_post[0, :5] > 0) and np.all(res.m_post[0, 5:] < 0)
+    assert np.allclose(res.m_pre[1], p.a * res.m_post[0])
+    assert np.allclose(res.v_pre[1], p.a ** 2 * res.v_post[0] + p.q)
+
+
+def test_trueskill_tracks_the_simulated_skills():
+    g, truth = simulate(SimConfig(n_players=300, n_games=6000, seed=6))
+    res = run_skill(g, SkillParams(a=1.0, q=4e-4, var0=0.12))
+    late = slice(3000, None)
+    assert np.corrcoef(res.m_pre[late].ravel(), truth.skill[late].ravel())[0, 1] > 0.5
+
+
+def test_mastery_ssm_learns_the_points_per_game():
+    g, truth = simulate(SimConfig(n_players=300, n_games=6000, snapshot_days=(1.5, 3.0), seed=3))
+    p, info = learn_mastery(g)
+    assert info["used"]
+    assert p.c == pytest.approx(truth.config.points_per_game, rel=0.05)
+
+
+def test_match_model_features_are_team_differences_or_team_sums():
+    n = 4
+    rng = np.random.default_rng(7)
+    nodes = {"D": rng.normal(size=n), "S": rng.normal(size=(n, 10)), "Z": rng.random((n, 10)),
+             "M": rng.random((n, 10)), "M games": rng.integers(0, 200, (n, 10)).astype(float)}
+    X = MatchModel(y_function="logistic").features(nodes)
+    assert np.allclose(X[:, 1], nodes["S"][:, :5].sum(axis=1) - nodes["S"][:, 5:].sum(axis=1))
+    X = MatchModel(y_function="random forest").features(nodes)
+    assert np.allclose(X[:, 1:3], np.c_[nodes["S"][:, :5].sum(axis=1), nodes["S"][:, 5:].sum(axis=1)])
+    X = MatchModel(p_function="mastery bins").features(nodes)
+    assert X.shape == (n, 1 + 2 + 4)

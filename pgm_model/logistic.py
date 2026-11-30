@@ -105,26 +105,3 @@ def cross_fitted_draft(g: Games, fit: np.ndarray, n_folds: int = 5) -> tuple[Dra
         others[fold] = False
         d[fold] = DraftModel().fit(g, others).logit(g)[fold]
     return draft, d
-
-
-class StaticSkill:
-
-    def __init__(self, l2_grid=(1.0, 3.0, 10.0, 30.0)):
-        self.l2_grid = l2_grid
-        self.coef_ = None
-
-    @staticmethod
-    def _design(g: Games) -> sparse.csr_matrix:
-        n = len(g)
-        rows = np.repeat(np.arange(n), 10)
-        return sparse.csr_matrix((np.tile(SIGN, n), (rows, g.player.ravel())), shape=(n, g.n_players))
-
-    def fit(self, g: Games, offset: np.ndarray, mask: np.ndarray) -> "StaticSkill":
-        idx = np.flatnonzero(mask)
-        X = self._design(g)[idx]
-        l2 = select_l2(X, g.y[idx], offset[idx], self.l2_grid, intercept=False)
-        self.coef_, _ = fit_logistic(X, g.y[idx], offset[idx], l2, intercept=False)
-        return self
-
-    def logit(self, g: Games, offset: np.ndarray) -> np.ndarray:
-        return self._design(g) @ self.coef_ + offset

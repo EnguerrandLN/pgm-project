@@ -4,8 +4,7 @@ from pathlib import Path
 import numpy as np
 from sklearn.metrics import roc_auc_score
 
-from .data import Games, History, own_result
-from .simulate import SimTruth
+from .data import Games, History
 
 
 EPS = 1e-12
@@ -78,39 +77,10 @@ def describe_games(g: Games, hist: History) -> dict:
         "slots_after_0_1_2_3plus_losses": [float((streak == k).mean()) for k in range(3)] + [float((streak >= 3).mean())],
         "slots_first_game_on_the_champion": float((hist.n_champ == 0).mean()),
         "slots_with_rank_lp": float(np.isfinite(g.lp).mean()),
-        "slots_with_a_new_lp_snapshot": float(g.lp_new.mean()) if g.lp_new is not None else 0.0,
     }
     if g.complete is not None:
         out["slots_with_a_complete_history"] = float(g.complete.mean())
-        out["games_with_10_complete_histories"] = float(g.complete.all(axis=1).mean())
     return out
-
-
-def tilt_table(g: Games, hist: History, preds: dict[str, np.ndarray], pi_pre: np.ndarray, mask: np.ndarray,
-               delta: float, truth: SimTruth | None = None):
-    own = own_result(g)
-    sel = np.repeat(mask, 10).reshape(-1, 10)
-    rows = []
-    for label, cond in (("0", hist.streak == 0), ("1", hist.streak == 1), ("2", hist.streak == 2),
-                        ("3+", hist.streak >= 3)):
-        c = cond & sel & (hist.prev_res >= 0)
-        row = {"losses_in_a_row": label, "n": int(c.sum()), "observed_win_rate": float(own[c].mean()),
-               "p_tilted": float(pi_pre[c].mean()), "penalty_logit": float(delta * pi_pre[c].mean())}
-        if truth is not None:
-            row["true_penalty_logit"] = float(truth.config.delta * truth.z[c].mean())
-        for name, p in preds.items():
-            own_p = np.where(np.arange(10)[None, :] < 5, p[:, None], 1.0 - p[:, None])
-            row[name] = float(own_p[c].mean())
-        rows.append(row)
-    return rows
-
-
-def bic_table(y: np.ndarray, preds: dict, mask: np.ndarray, n_params: dict, ref: str = "M1b dynamic skill") -> dict:
-    n = int(mask.sum())
-    ll = {k: -n * logloss(y[mask], preds[k][mask]) for k in n_params}
-    return {k: {"train_loglik": ll[k], "parameters": n_params[k],
-                "delta_bic_vs_m1b": -2.0 * (ll[k] - ll[ref]) + (n_params[k] - n_params[ref]) * np.log(n)}
-            for k in n_params}
 
 
 def _fmt(v) -> str:
@@ -128,127 +98,110 @@ def _metric_table(table: dict) -> list[str]:
     return lines
 
 
-def write_outputs(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.ndarray,
-                  example: dict | None = None) -> None:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "results.json").write_text(json.dumps(results, indent=2, default=float), encoding="utf-8")
+def _gain_table(table: dict) -> list[str]:
+    lines = ["| Comparison | Gain | Interval |", "|---|---|---|"]
+    for name, gn in table.items():
+        lines.append(f"| {name} | {gn['gain']:.4f} | [{gn['low']:.4f}, {gn['high']:.4f}] |")
+    return lines
 
+
+def _restart_line(em: dict) -> str:
+    finals = [r["loglik"][-1] if isinstance(r, dict) else r[-1] for r in em["restarts"]]
+    iters = [len(r["loglik"]) if isinstance(r, dict) else len(r) for r in em["restarts"]]
+    return (f"- EM: {len(finals)} restarts, final log-likelihood "
+            + ", ".join(f"{v:.1f}" for v in finals) + " (iterations " + ", ".join(map(str, iters)) + ")")
+
+
+def report_lines(results: dict) -> list[str]:
     lines = ["# Results", "", "## Data", ""]
     lines += [f"- {k.replace('_', ' ')}: {_fmt(v)}" for k, v in results["data"].items()]
-    lines += ["", "## Prediction of the test games", "",
-              f"Split in time order: warm-up {results['split']['warmup']}, training {results['split']['train']}, "
-              f"test {results['split']['test']} games.", ""]
-    lines += _metric_table(results["test_metrics"])
-    if "test_metrics_games_with_10_complete_histories" in results:
-        lines += ["", "Test games where the 10 players have a complete history:", ""]
-        lines += _metric_table(results["test_metrics_games_with_10_complete_histories"])
-    lines += ["", "Log-loss gain (positive = better), 95% bootstrap interval:", "",
-              "| Comparison | Gain | Interval |", "|---|---|---|"]
-    for name, gnf in results["logloss_gain_vs_draft_and_controls"].items():
-        label = name if " vs " in name else f"{name} vs M0 draft"
-        lines.append(f"| {label} | {gnf['gain']:.4f} | [{gnf['low']:.4f}, {gnf['high']:.4f}] |")
+    sp = results["split"]
+    lines += ["", f"Split in time order: warm-up {sp['warmup']}, training {sp['train']}, test {sp['test']} games. "
+              "The three chains are learned on the warm-up and training games, the match network on the "
+              "training games, and everything is evaluated on the test games.", ""]
 
-    lines += ["", "## Model selection on the training games (BIC)", "",
-              "One-step-ahead log-likelihood of the filtered models on the training games, the draft model "
-              "taken as given. The draft and static skill models are left out: they are fitted on these games "
-              "at once, so their log-likelihood is in-sample. Negative delta BIC = better than M1b.", "",
-              "| Model | Log-likelihood | Parameters | Delta BIC vs M1b |", "|---|---|---|---|"]
-    for name, b in results["bic_on_training_games"].items():
-        lines.append(f"| {name} | {b['train_loglik']:.1f} | {b['parameters']} | {b['delta_bic_vs_m1b']:.1f} |")
+    s = results["skill_ssm"]
+    sp_ = s["params"]
+    lines += ["## S: skill (TrueSkill state space model)", "",
+              "- S(i,n) = A_s S(i,n-1) + noise(Q_s), S(i,1) ~ N(0, Sigma0); P(Y=1) = sigmoid(S_blue - S_red)",
+              f"- A_s = {sp_['a']:.4f}, Q_s = {sp_['q']:.6f}, Sigma0 = {sp_['var0']:.4f}",
+              _restart_line(s["em"])]
+    if "spearman_skill_vs_lp" in s["check"]:
+        lines.append(f"- Check: rank correlation between the skill before the game and the LP, "
+                     f"{s['check']['spearman_skill_vs_lp']:.3f} on {s['check']['slots_with_lp']} slots")
 
-    sf, lp = results["skill_filter"], results["lp_measurement"]
-    lines += ["", "## Skill", "",
-              f"- Kalman filter: initial variance {sf['var0']}, drift per game {sf['tau2_game']}, "
-              f"drift per hour {sf['tau2_hour']}"]
-    if lp.get("used"):
-        lines.append(f"- Rank / LP used as a measurement: LP = {lp['alpha']:.0f} + {lp['beta_lp_per_skill_unit']:.0f} x skill "
-                     f"+ noise (sd {lp['lp_noise_sd']:.0f} LP), {lp['observations']} snapshots in the training games")
+    f = results["form_hmm"]
+    lines += ["", "## Z: form (hidden Markov model)", "",
+              f"- pi_z (start of a session: first game or more than 2 hours since the last one): "
+              f"normal {f['pi'][0]:.3f}, tilted {f['pi'][1]:.3f}",
+              f"- A_z: P(tilted | normal before) = {f['A'][0][1]:.3f}, P(tilted | tilted before) = {f['A'][1][1]:.3f}",
+              _restart_line(f["em"]),
+              f"- P(tilted) before a game (forward): mean {f['mean_p_tilted_before_a_game']:.3f}, 5th to 95th "
+              f"percentile {f['p_tilted_before_a_game_5_and_95_percentiles'][0]:.3f} to "
+              f"{f['p_tilted_before_a_game_5_and_95_percentiles'][1]:.3f}", "",
+              "| Emission | Level | P(level / normal) | P(level / tilted) |", "|---|---|---|---|"]
+    for channel, b in f["B"].items():
+        for level in b["normal"]:
+            lines.append(f"| {channel} | {level} | {b['normal'][level]:.3f} | {b['tilted'][level]:.3f} |")
+    lines += ["", "Viterbi decoding: " + ", ".join(f"{k.replace('_', ' ')} {_fmt(v)}" for k, v in f["decoding"].items())]
+
+    m = results["mastery_ssm"]
+    mp = m["params"]
+    cm = m["computed_mastery"]
+    lines += ["", "## M: champion mastery (state space model)", "",
+              "- Hidden M(i,c,n) = lifetime games of player i on champion c before game n; at each game on the "
+              "champion M(n+1) = A_m M(n) + b_m + noise(Q_m)",
+              "- Observation: mastery points at a snapshot taken before game n = C_m M(i,c,n) + noise(R_m), "
+              "so C_m is the number of mastery points per game"]
+    if mp is not None:
+        lines += [f"- A_m = {mp['a']:.4f}, b_m = {mp['b']:.3f}, C_m = {mp['c']:.1f}, Q_m = {mp['q']:.4f}, "
+                  f"R_m = {mp['r']:.4g} (sd {np.sqrt(mp['r']):.0f} points), mu0 = {mp['mu0']:.2f}, "
+                  f"Sigma0 = {mp['var0']:.1f} (sd {np.sqrt(mp['var0']):.1f} games)",
+                  f"- Learned on {m['em']['players']} players with a complete history ({m['em']['snapshots']} snapshots)",
+                  _restart_line(m["em"])]
     else:
-        lines.append(f"- Rank / LP not used: {lp.get('reason', 'no gain on the training games')}")
+        lines.append(f"- Not learned: {m['em']['reason']}; M = games since the start of the data")
+    if cm.get("used"):
+        lines.append(f"- Direct calibration for comparison: {cm['points_per_game']:.0f} points per game on "
+                     f"{cm['pairs']} player-champion pairs ({cm['players']} players)")
 
-    lines += ["", "## Champion mastery", "", f"Reference: {results['mastery_reference']}.", "",
-              "| Games on the champion | Logit | Win probability points |", "|---|---|---|"]
-    for label, v in results["mastery_effect"].items():
+    mb = results["match_bn"]
+    lines += ["", "## Match network (P, T, Y)", "",
+              "Validation log-loss (last 20% of the training games) of the candidate functions:", ""]
+    lines += [f"- {k}: {v:.4f}" for k, v in mb["validation_logloss"].items()]
+    lines += ["", f"Selected: {mb['selected']}.", "",
+              "Weights of the linear model (P = w_S S + w_Z P(tilted) + w_M M, T = sum over the team, "
+              "Y = sigmoid(w_D D + T_blue - T_red + blue side)):", ""]
+    lines += [f"- {k}: {v:.4f}" for k, v in mb["weights_linear"].items()]
+    lines += [f"- One player surely tilted instead of surely normal: {mb['one_tilted_player_win_prob_points']:.2f} "
+              "win probability points (compare with the spread of P(tilted) above)", "",
+              "Mastery effect (P with mastery bins), reference: 100+ games:", "",
+              "| Lifetime games on the champion | Logit | Win probability points |", "|---|---|---|"]
+    for label, v in mb["mastery_effect"].items():
         lines.append(f"| {label} | {v['logit']:.3f} | {v['win_prob_points']:.2f} |")
 
-    lm = results.get("lifetime_mastery", {})
-    lines += ["", "## Lifetime experience on the champion (mastery points)", ""]
-    if lm.get("effect"):
-        lines += [f"- {lm['points_per_game']:.0f} mastery points per ranked game (median "
-                  f"{lm['median_points_per_game']:.0f}), calibrated on {lm['pairs']} player-champion pairs "
-                  f"({lm['players']} players) between two snapshots",
-                  f"- Share of the training slots with a snapshot before the game: {lm['share_of_training_slots']:.3f}",
-                  "- Lifetime games = points at the last snapshot before the game / points per game (rounded) "
-                  "+ games on the champion since that snapshot",
-                  "", f"Reference: {lm['reference']}.", "",
-                  "| Lifetime games on the champion | Logit | Win probability points |", "|---|---|---|"]
-        for label, v in lm["effect"].items():
-            lines.append(f"| {label} | {v['logit']:.3f} | {v['win_prob_points']:.2f} |")
-    else:
-        lines.append(f"- Not used: {lm.get('reason', 'no mastery snapshots')}")
+    lines += ["", "## Prediction of the test games", ""] + _metric_table(results["test_metrics"])
+    lines += ["", "Log-loss gain (positive = better), paired bootstrap 95% interval:", ""] + _gain_table(results["gains"])
+    lines += ["", "Gain over the draft alone:", ""] + _gain_table(results["gains_vs_draft"])
 
-    hf = results["hidden_form"]
-    lines += ["", "## Hidden form (tilt)", "",
-              f"- delta = {hf['delta']:.3f} (one tilted player: {hf['win_prob_points_one_tilted_player']:.1f} "
-              "win probability points in an even game)",
-              f"- P(tilted | loss): {hf['p_tilt_after_loss']['from normal']:.3f} from normal, "
-              f"{hf['p_tilt_after_loss']['from tilted']:.3f} from tilted",
-              f"- P(tilted | win): {hf['p_tilt_after_win']['from normal']:.3f} from normal, "
-              f"{hf['p_tilt_after_win']['from tilted']:.3f} from tilted",
-              f"- P(tilted) after a break: {hf['pi0_after_break']:.3f}",
-              f"- Observed rule on top of the mastery model: 3+ losses in a row {results['tilt_rule_logit']['3+ losses in a row']:.3f}, "
-              f"won last game {results['tilt_rule_logit']['won last game']:.3f} (logit)"]
-    if "placebo" in results:
-        pl = results["placebo"]
-        gp = pl["gain_of_real_order_over_placebo"]
-        lines.append(f"- Placebo (results shuffled within each player): test log-loss {pl['test_logloss']:.4f}, "
-                     f"gain of the real order {gp['gain']:.4f} [{gp['low']:.4f}, {gp['high']:.4f}], "
-                     f"delta = {pl['delta']:.3f}")
-    if "gibbs_check" in results:
-        gc = results["gibbs_check"]
-        lines.append(f"- Gibbs check on {gc['slots']} slots: correlation {gc['correlation_gibbs_vs_mean_field']:.3f}, "
-                     f"mean absolute difference {gc['mean_abs_difference']:.3f}")
     rows = results["tilt_by_losing_streak_test"]
-    has_truth = "true_penalty_logit" in rows[0]
-    lines += ["", "delta and the tilt frequency trade off against each other; their product, the expected "
-              "penalty delta * P(tilted), is the identified quantity.", "",
-              "| Losses in a row | n | Observed | M2 | M3 | P(tilted) | Penalty (logit) |"
-              + (" True penalty |" if has_truth else ""),
-              "|---|---|---|---|---|---|---|" + ("---|" if has_truth else "")]
+    lines += ["", "## Form and losing streaks (test games)", "",
+              "| Losses in a row | n | Observed win rate | Without Z | With Z | Mean P(tilted) |", "|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['losses_in_a_row']} | {r['n']} | {r['observed_win_rate']:.3f} | {r['M2']:.3f} | "
-                     f"{r['M3']:.3f} | {r['p_tilted']:.3f} | {r['penalty_logit']:.4f} |"
-                     + (f" {r['true_penalty_logit']:.4f} |" if has_truth else ""))
-    if "delta_profile" in results:
-        dp = results["delta_profile"]
-        lines += ["", "### Profile likelihood of delta", "",
-                  "For each fixed delta, the transitions are fitted again by maximum likelihood on the training games. "
-                  "A flat profile means the data cannot tell a rare strong tilt from a frequent weak one.", "",
-                  "| delta | Log-likelihood minus best | Mean P(tilted) | Expected penalty | P(tilted | loss, normal) |",
-                  "|---|---|---|---|---|"]
-        for r in dp["rows"]:
-            lines.append(f"| {r['delta']:.2f} | {r['loglik_minus_best']:.1f} | {r['mean_p_tilted']:.3f} | "
-                         f"{r['expected_penalty']:.4f} | {r['a_loss'][0]:.3f} |")
-    lines += ["", "### Decoding (forward-backward and Viterbi)", ""]
-    lines += [f"- {k.replace('_', ' ')}: {_fmt(v)}" for k, v in results["tilt_decoding"].items()]
-
-    bn = results["static_bn"]
-    lines += ["", "## Static Bayesian network", "",
-              f"- Skill variable: {bn['skill_variable']}",
-              f"- BDeu score: naive structure {bn['naive_structure_bdeu']:.1f}, learned {bn['learned_structure_bdeu']:.1f}",
-              f"- BIC score: naive structure {bn['naive_structure_bic']:.1f}, learned {bn['learned_structure_bic']:.1f}",
-              f"- Edges learned with BDeu: {', '.join(f'{a} -> {b}' for a, b in bn['learned_edges'])}",
-              f"- Edges learned with BIC: {', '.join(f'{a} -> {b}' for a, b in bn['learned_edges_with_bic'])}",
-              "", "P(blue wins | one variable), from the lowest to the highest bin of the blue minus red difference "
-              "(variable elimination in the learned network):", ""]
-    lines += [f"- {k}: {', '.join(f'{x:.3f}' for x in v)}" for k, v in bn["p_blue_win_by_bin"].items()]
-    lines += ["", "Combined evidence:", ""]
-    lines += [f"- {k}: {v:.3f}" for k, v in bn["p_blue_win_combined_evidence"].items()]
-
+        lines.append(f"| {r['losses_in_a_row']} | {r['n']} | {r['observed_win_rate']:.3f} | {r['D + S + M']:.3f} | "
+                     f"{r['D + S + M + Z']:.3f} | {r['p_tilted']:.3f} |")
     if "simulation_truth" in results:
-        lines += ["", "## Simulation: true values", "", "```", json.dumps(results["simulation_truth"], indent=2), "```"]
-    (out_dir / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    _plots(out_dir, results, preds, y, test, example)
+        lines += ["", "## Simulation: true values", ""]
+        lines += [f"- {k.replace('_', ' ')}: {_fmt(v)}" for k, v in results["simulation_truth"].items()]
+    return lines
+
+
+def write_outputs(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.ndarray, best: str,
+                  g: Games, form: dict, seq, truth_z: np.ndarray | None = None) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "results.json").write_text(json.dumps(results, indent=2, default=float), encoding="utf-8")
+    (out_dir / "results.md").write_text("\n".join(report_lines(results)) + "\n", encoding="utf-8")
+    _plots(out_dir, results, preds, y, test, best, g, form, seq, truth_z)
 
 
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
@@ -273,11 +226,10 @@ def _save(fig, path: Path) -> None:
     plt.close(fig)
 
 
-def plot_calibration(plt, out_dir: Path, preds: dict, y: np.ndarray, test: np.ndarray) -> None:
+def plot_calibration(plt, out_dir: Path, preds: dict, y: np.ndarray, test: np.ndarray, best: str) -> None:
     fig, ax = plt.subplots(figsize=(5, 5))
     ax.plot([0, 1], [0, 1], color=INK2, linestyle="--", linewidth=1, label="perfect calibration")
-    best_skill = "M1c + rank / LP" if "M1c + rank / LP" in preds else "M1b dynamic skill"
-    for name, color in (("M0 draft", BLUE), (best_skill, ORANGE), ("M3 + hidden form", AQUA)):
+    for name, color in (("D only", BLUE), (best, ORANGE)):
         cal = calibration(y[test], preds[name][test])
         ax.plot([c["predicted"] for c in cal], [c["observed"] for c in cal], marker="o", color=color, label=name)
     ax.set_xlabel("Predicted P(blue wins)")
@@ -287,104 +239,126 @@ def plot_calibration(plt, out_dir: Path, preds: dict, y: np.ndarray, test: np.nd
     _save(fig, out_dir / "calibration.png")
 
 
+def plot_em(plt, out_dir: Path, results: dict) -> None:
+    panels = [("S: TrueSkill SSM", results["skill_ssm"]["em"]), ("Z: form HMM", results["form_hmm"]["em"])]
+    if results["mastery_ssm"]["em"].get("used"):
+        panels.append(("M: mastery SSM", results["mastery_ssm"]["em"]))
+    fig, axes = plt.subplots(1, len(panels), figsize=(4 * len(panels), 3.6))
+    for ax, (title, em) in zip(axes, panels):
+        traces = [r["loglik"] if isinstance(r, dict) else r for r in em["restarts"]]
+        best = int(np.argmax([t[-1] for t in traces]))
+        for k, t in enumerate(traces):
+            if k != best:
+                ax.plot(np.arange(1, len(t) + 1), t, color=INK2, alpha=0.45, linewidth=1.2)
+        ax.plot(np.arange(1, len(traces[best]) + 1), traces[best], color=BLUE, label="best restart")
+        lows = [t[min(2, len(t) - 1)] for t in traces]
+        ax.set_ylim(min(lows), max(t[-1] for t in traces) + 0.02 * abs(max(t[-1] for t in traces) - min(lows)))
+        ax.set_xlabel("EM iteration")
+        ax.set_title(title, loc="left")
+    axes[0].set_ylabel("Log-likelihood (training games)")
+    axes[0].plot([], [], color=INK2, alpha=0.45, linewidth=1.2, label="other restarts")
+    axes[0].legend(loc="lower right")
+    _save(fig, out_dir / "em_convergence.png")
+
+
+def plot_gains(plt, out_dir: Path, results: dict) -> None:
+    items = list(results["gains"].items())
+    fig, ax = plt.subplots(figsize=(7, 0.55 * len(items) + 1.2))
+    yk = np.arange(len(items))[::-1]
+    gains = np.array([v["gain"] for _, v in items])
+    err = np.array([[v["gain"] - v["low"] for _, v in items], [v["high"] - v["gain"] for _, v in items]])
+    ax.barh(yk, gains, height=0.5, color=BLUE, xerr=err, error_kw={"ecolor": INK2, "capsize": 3, "linewidth": 1})
+    ax.axvline(0, color=INK2, linewidth=0.8)
+    ax.set_yticks(yk, [k for k, _ in items])
+    ax.set_xlabel("Test log-loss gain (positive = better), 95% interval")
+    ax.set_title("What each part of the graph adds", loc="left")
+    ax.grid(axis="y", visible=False)
+    _save(fig, out_dir / "gains.png")
+
+
 def plot_streak(plt, out_dir: Path, results: dict) -> None:
     rows = results["tilt_by_losing_streak_test"]
     x = np.arange(len(rows))
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for key, label, color, marker in (("observed_win_rate", "Observed", BLUE, "o"), ("M2", "M2 (no form)", ORANGE, "s"),
-                                      ("M3", "M3 (hidden form)", AQUA, "D")):
+    labels = [r["losses_in_a_row"] for r in rows]
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(10, 3.8))
+    for key, label, color, marker in (("observed_win_rate", "Observed", BLUE, "o"),
+                                      ("D + S + M", "Model without Z", ORANGE, "s"),
+                                      ("D + S + M + Z", "Model with Z", AQUA, "D")):
         ax.plot(x, [r[key] for r in rows], marker=marker, color=color, label=label)
-    ax.set_xticks(x, [r["losses_in_a_row"] for r in rows])
+    ax.set_xticks(x, labels)
     ax.set_xlabel("Losses in a row before the game")
     ax.set_ylabel("Win rate of the player")
     ax.set_title("Win rate after a losing streak (test games)", loc="left")
-    ax.legend()
+    ax.legend(loc="lower left")
+    ax2.bar(x, [r["p_tilted"] for r in rows], width=0.6, color=BLUE)
+    ax2.set_xticks(x, labels)
+    ax2.set_xlabel("Losses in a row before the game")
+    ax2.set_ylabel("Mean P(tilted) before the game")
+    ax2.set_title("Form inferred by the HMM", loc="left")
     _save(fig, out_dir / "tilt_by_streak.png")
 
 
-def plot_mastery(plt, out_dir: Path, effect: dict, reference: str, filename: str = "mastery.png",
-                 title: str = "Effect of champion mastery",
-                 xlabel: str = "Games already played on the champion") -> None:
-    labels = list(effect)
-    vals = [effect[k]["win_prob_points"] for k in labels]
+def plot_mastery(plt, out_dir: Path, results: dict) -> None:
+    effect = results["match_bn"]["mastery_effect"]
+    labels = list(effect) + ["100+ games"]
+    vals = [effect[k]["win_prob_points"] for k in effect] + [0.0]
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.bar(labels, vals, width=0.6, color=BLUE)
-    for i, (label, v) in enumerate(zip(labels, vals)):
-        text = "reference" if label == reference else f"{v:+.1f}"
-        ax.annotate(text, (i, v), xytext=(0, 4 if v >= 0 else -13), textcoords="offset points",
-                    ha="center", color=INK2)
+    for i, v in enumerate(vals):
+        text = "reference" if i == len(vals) - 1 else f"{v:+.1f}"
+        ax.annotate(text, (i, v), xytext=(0, -12 if v < 0 else 4), textcoords="offset points", ha="center", color=INK)
     ax.axhline(0, color=INK2, linewidth=0.8)
     ax.margins(y=0.15)
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel(f"Win probability points vs {reference}")
-    ax.set_title(title, loc="left")
-    _save(fig, out_dir / filename)
+    ax.set_xlabel("Lifetime games on the champion (mastery SSM)")
+    ax.set_ylabel("Win probability points vs 100+ games")
+    ax.set_title("Effect of champion mastery", loc="left")
+    _save(fig, out_dir / "mastery.png")
 
 
-def plot_delta_profile(plt, out_dir: Path, results: dict) -> None:
-    rows = results["delta_profile"]["rows"]
-    deltas = [r["delta"] for r in rows]
-    fig, ax = plt.subplots(figsize=(6, 4))
-    ax.plot(deltas, [r["loglik_minus_best"] for r in rows], marker="o", color=BLUE)
-    ax.axhline(-1.92, color=INK2, linestyle="--", linewidth=1)
-    ax.annotate("95% interval threshold", (deltas[-1], -1.92), xytext=(0, 5), textcoords="offset points",
-                ha="right", color=INK2)
-    if "simulation_truth" in results:
-        true_delta = results["simulation_truth"]["delta"]
-        low = min(r["loglik_minus_best"] for r in rows)
-        ax.axvline(true_delta, color=ORANGE, linewidth=1.5)
-        ax.annotate("true delta", (true_delta, low / 2), xytext=(5, 0), textcoords="offset points", color=INK2)
-    ax.set_xscale("log")
-    ax.set_xticks(deltas, [f"{d:g}" for d in deltas])
-    ax.set_xlabel("Tilt penalty delta (logit, fixed)")
-    ax.set_ylabel("Training log-likelihood minus best")
-    ax.set_title("Profile likelihood of the tilt penalty", loc="left")
-    _save(fig, out_dir / "delta_profile.png")
-
-
-def plot_tilt_example(plt, out_dir: Path, example: dict) -> None:
-    n = len(example["smoothed"])
-    k = np.arange(n) + example["first_game_index"] + 1
+def plot_tilt_example(plt, out_dir: Path, g: Games, form: dict, seq, truth_z: np.ndarray | None) -> None:
+    flat_player = g.player.ravel()[seq.order]
+    counts = np.bincount(flat_player)
+    rows = np.flatnonzero(flat_player == int(np.argmax(counts)))[-60:]
+    pos = seq.order[rows]
+    k = np.arange(len(rows)) + 1
+    filtered = form["p_tilted_before"].ravel()[pos]
+    smoothed = form["p_tilted_smoothed"].ravel()[pos]
+    viterbi = form["viterbi"].ravel()[pos]
+    won = seq.obs[rows, 1] == 1
     fig, ax = plt.subplots(figsize=(9, 3.8))
-    top = max(0.2, 1.15 * float(max(example["smoothed"].max(), example["filtered"].max())))
-    for j in np.flatnonzero(example["viterbi"] == 1):
+    for j in np.flatnonzero(viterbi == 1):
         ax.axvspan(k[j] - 0.5, k[j] + 0.5, color=GRID, linewidth=0)
-    if "true" in example:
-        for j in np.flatnonzero(example["true"] == 1):
-            ax.plot([k[j] - 0.45, k[j] + 0.45], [top * 0.97] * 2, color=INK, linewidth=3, solid_capstyle="butt")
+    if truth_z is not None:
+        z = truth_z.ravel()[pos]
+        for j in np.flatnonzero(z == 1):
+            ax.plot([k[j] - 0.45, k[j] + 0.45], [1.03] * 2, color=INK, linewidth=3, solid_capstyle="butt")
         ax.plot([], [], color=INK, linewidth=3, label="truly tilted (simulation)")
-    ax.plot(k, example["filtered"], color=ORANGE, linewidth=1.5, linestyle="--", label="P(tilted) before the game")
-    ax.plot(k, example["smoothed"], color=BLUE, label="P(tilted) given all the games")
-    won = example["won"] == 1
-    ax.scatter(k[won], np.full(won.sum(), -0.04 * top), marker="o", s=14, color=INK2, label="win")
-    ax.scatter(k[~won], np.full((~won).sum(), -0.04 * top), marker="o", s=14, facecolors="none",
-               edgecolors=INK2, label="loss")
-    if example["viterbi"].any():
-        ax.fill_between([], [], color=GRID, label="Viterbi: tilted")
-    ax.set_ylim(-0.08 * top, top)
-    ax.set_xlim(k[0] - 1, k[-1] + 1)
-    ax.set_xlabel("Game number of the player")
+    for j in np.flatnonzero(seq.start[rows])[1:]:
+        ax.axvline(k[j] - 0.5, color=INK2, linewidth=0.6, linestyle=":")
+    ax.plot(k, filtered, color=ORANGE, linewidth=1.5, linestyle="--", label="P(tilted) before the game (forward)")
+    ax.plot(k, smoothed, color=BLUE, label="P(tilted) given all the games (forward-backward)")
+    ax.scatter(k[won], np.full(won.sum(), -0.06), marker="o", s=14, color=INK2, label="win")
+    ax.scatter(k[~won], np.full((~won).sum(), -0.06), marker="o", s=14, facecolors="none", edgecolors=INK2,
+               label="loss")
+    ax.fill_between([], [], color=GRID, label="Viterbi: tilted")
+    ax.set_ylim(-0.12, 1.08)
+    ax.set_xlim(0, k[-1] + 1)
+    ax.set_xlabel("Game of the player (dotted lines: new session)")
     ax.set_ylabel("P(tilted)")
-    ax.set_title("Form of one player, game by game", loc="left")
+    ax.set_title("Form of the most active player, last 60 games", loc="left")
     ax.legend(ncol=3, loc="upper left", bbox_to_anchor=(0, -0.2))
     _save(fig, out_dir / "tilt_example.png")
 
 
-def _plots(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.ndarray,
-           example: dict | None = None) -> None:
+def _plots(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.ndarray, best: str, g: Games,
+           form: dict, seq, truth_z) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     _style(plt)
-    plot_calibration(plt, out_dir, preds, y, test)
+    plot_calibration(plt, out_dir, preds, y, test, best)
+    plot_em(plt, out_dir, results)
+    plot_gains(plt, out_dir, results)
     plot_streak(plt, out_dir, results)
-    plot_mastery(plt, out_dir, results["mastery_effect"], results["mastery_reference"],
-                 xlabel="Games on the champion since the start of the data")
-    lm = results.get("lifetime_mastery", {})
-    if lm.get("effect"):
-        plot_mastery(plt, out_dir, lm["effect"], lm["reference"], "mastery_lifetime.png",
-                     "Effect of lifetime experience on the champion", "Lifetime games on the champion (estimated)")
-    if "delta_profile" in results:
-        plot_delta_profile(plt, out_dir, results)
-    if example is not None:
-        plot_tilt_example(plt, out_dir, example)
+    plot_mastery(plt, out_dir, results)
+    plot_tilt_example(plt, out_dir, g, form, seq, truth_z)

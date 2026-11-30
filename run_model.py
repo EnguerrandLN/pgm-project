@@ -19,7 +19,7 @@ def to_ms(day: str | None) -> int | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Fit and compare the models (draft, skill, mastery, form)",
+        description="Learn the graph (TrueSkill SSM, form HMM, mastery SSM, match network) and evaluate it",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--simulate", action="store_true", help="Use a simulated league instead of the database.")
@@ -27,11 +27,10 @@ def main() -> None:
     parser.add_argument("--since", metavar="YYYY-MM-DD", help="First day (UTC) of the games used.")
     parser.add_argument("--until", metavar="YYYY-MM-DD", help="Last day (UTC, excluded) of the games used.")
     parser.add_argument("--out", default=None, help="Output folder (default: results/<real|simulated>).")
-    parser.add_argument("--em-iter", type=int, default=4, help="Iterations of the EM for the form model.")
+    parser.add_argument("--restarts", type=int, default=5, help="Random restarts of the EM of the form HMM.")
     parser.add_argument("--n-games", type=int, default=80000, help="Number of simulated games.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-placebo", action="store_true")
-    parser.add_argument("--profile-delta", action="store_true", help="Profile likelihood of the tilt penalty (slow).")
     args = parser.parse_args()
 
     truth = db_info = None
@@ -41,8 +40,8 @@ def main() -> None:
         games = load_games(args.db, to_ms(args.since), to_ms(args.until))
         db_info = db_summary(args.db)
     out = Path(args.out) if args.out else RESULTS_DIR / ("simulated" if args.simulate else "real")
-    run_pipeline(games, out_dir=out, em_iter=args.em_iter, placebo=not args.no_placebo, truth=truth,
-                 db_info=db_info, profile=args.profile_delta)
+    run_pipeline(games, out_dir=out, placebo=not args.no_placebo, truth=truth, db_info=db_info,
+                 restarts=args.restarts)
     print(f"Results written to {out}")
 
 

@@ -1,229 +1,170 @@
 from pathlib import Path
 
 import numpy as np
-from scipy.special import expit, logit
+from scipy.special import expit
+from scipy.stats import spearmanr
 
-from .data import (
-    LIFETIME_EDGES,
-    LIFETIME_LABELS,
-    MASTERY_LABELS,
-    Games,
-    bin_design,
-    bin_labels,
-    bin_reference,
-    calibrate_points_per_game,
-    compute_history,
-    lifetime_experience,
-    mastery_bin,
-    mastery_design,
-    mastery_labels,
-    mastery_reference,
-    rule_design,
-    time_split,
-)
-from .evaluate import bic_table, describe_games, logloss, metrics, paired_bootstrap, tilt_table, write_outputs
-from .filtering import fit_lp_measurement, run_filter, tune_skill_filter
-from .logistic import StaticSkill, cross_fitted_draft, fit_logistic
+from .data import Games, compute_history, own_result, time_split
+from .evaluate import auc, describe_games, metrics, paired_bootstrap, write_outputs
+from .form_hmm import CHANNELS, LEVELS, form_sequences, infer_form, learn_form, performance_score, placebo_sequences
+from .logistic import cross_fitted_draft
+from .match_bn import MatchModel, select_match_model
+from .mastery_ssm import computed_mastery, infer_mastery, learn_mastery
 from .simulate import SimTruth
-from .static_bn import run_static_bn
-from .tilt import baum_welch, decode_tilt, fit_tilt, gibbs_tilt, profile_delta, shuffled_prev_res, tilt_example
+from .skill_ssm import learn_skill, run_skill
+
+ABLATIONS = {
+    "D only": ("D",),
+    "D + S": ("D", "S"),
+    "D + S + M": ("D", "S", "M"),
+    "D + S + M + Z": ("D", "S", "M", "Z"),
+    "D + S + A (computed mastery, no SSM)": ("D", "S", "A"),
+    "D + S + M + Z (placebo order)": ("D", "S", "M", "Z placebo"),
+}
+FULL_MODELS = [(p, f) for p in ("linear", "mastery bins") for f in ("logistic", "random forest")]
 
 
-def effect_table(labels: list[str], weights: np.ndarray, ref_label: str) -> dict:
-    return {label: {"logit": float(w), "win_prob_points": float(100 * (expit(w) - 0.5))}
-            for label, w in zip(labels, weights)} | {ref_label: {"logit": 0.0, "win_prob_points": 0.0}}
+def tilt_by_streak(g: Games, hist, preds: dict, z: np.ndarray, mask: np.ndarray) -> list[dict]:
+    own = own_result(g)
+    sel = np.repeat(mask, 10).reshape(-1, 10) & (hist.prev_res >= 0)
+    blue = np.arange(10) < 5
+    rows = []
+    for label, cond in (("0", hist.streak == 0), ("1", hist.streak == 1), ("2", hist.streak == 2),
+                        ("3+", hist.streak >= 3)):
+        c = cond & sel
+        row = {"losses_in_a_row": label, "n": int(c.sum()), "observed_win_rate": float(own[c].mean()),
+               "p_tilted": float(z[c].mean())}
+        for name, p in preds.items():
+            row[name] = float(np.where(blue, p[:, None], 1.0 - p[:, None])[c].mean())
+        rows.append(row)
+    return rows
 
 
-def run_pipeline(g: Games, out_dir: Path | None = None, em_iter: int = 4, placebo: bool = True,
-                 gibbs_games: int = 2000, truth: SimTruth | None = None, db_info: dict | None = None,
-                 profile: bool = False, log=print) -> dict:
+def episodes(path: np.ndarray, order: np.ndarray, start: np.ndarray) -> dict:
+    seq = path.ravel()[order]
+    begins = (seq == 1) & (start | (np.r_[0.0, seq[:-1]] == 0))
+    n = int(begins.sum())
+    return {"share_of_slots_decoded_tilted": float(seq.mean()), "episodes": n,
+            "mean_episode_length": float(seq.sum() / n) if n else 0.0}
+
+
+def win_points(logit_effect: float) -> float:
+    return float(100 * (expit(logit_effect) - 0.5))
+
+
+def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, truth: SimTruth | None = None,
+                 db_info: dict | None = None, restarts: int = 5, log=print) -> dict:
     hist = compute_history(g)
     sp = time_split(g)
     fit, train, test = sp["warmup"] | sp["train"], sp["train"], sp["test"]
+    n_fit = int(fit.sum())
     y = g.y
-    preds: dict[str, np.ndarray] = {}
-    n_params: dict[str, int] = {}
     log(f"{len(g)} games, {g.n_players} players, {g.n_champs} champions")
 
-    log("M0: draft (log-linear model, MAP, cross-fitted on the fitting games)")
-    _, d = cross_fitted_draft(g, fit)
-    preds["M0 draft"] = expit(d)
+    log("D: draft score (log-linear model, cross-fitted)")
+    _, draft = cross_fitted_draft(g, fit)
 
-    log("M1a: static skill (Bradley-Terry, MAP)")
-    preds["M1a static skill"] = expit(StaticSkill().fit(g, d, fit).logit(g, d))
+    log("S: TrueSkill state space model, EM with the extended Kalman filter and the RTS smoother")
+    skill_params, skill_em = learn_skill(g, n_fit)
+    skill = run_skill(g, skill_params)
 
-    log("M1b: dynamic skill (extended Kalman filter)")
-    p1, skill_trials = tune_skill_filter(g, hist, d, train)
-    r1 = run_filter(g, hist, d, p1)
-    preds["M1b dynamic skill"] = r1.pred
-    n_params["M1b dynamic skill"] = k_skill = 3
+    log("Z: form hidden Markov model, Baum-Welch with random restarts")
+    seq = form_sequences(g, hist, n_fit)
+    fit_rows = seq.order // 10 < n_fit
+    form_params, form_em = learn_form(seq, fit_rows, restarts=restarts)
+    form = infer_form(seq, form_params, g.player.shape)
 
-    log("M1c: + rank / LP as a noisy measurement of the skill")
-    p1, lp_info = fit_lp_measurement(g, hist, d, p1, train)
-    if lp_info["used"]:
-        r1 = run_filter(g, hist, d, p1)
-        preds["M1c + rank / LP"] = r1.pred
-        n_params["M1c + rank / LP"] = k_skill = 6
+    log("M: mastery state space model, EM with the Kalman filter and the RTS smoother")
+    computed, mastery_info = computed_mastery(g, hist)
+    mastery_params, mastery_em = learn_mastery(g)
+    mastery = computed if mastery_params is None else infer_mastery(g, mastery_params)
 
-    def fit_mastery(X):
-        w, r = np.zeros(X.shape[1]), r1
-        for _ in range(2):
-            off = logit(np.clip(r.pred, 1e-9, 1 - 1e-9)) - X @ w
-            w, _ = fit_logistic(X[train], y[train], off[train], l2=1.0, intercept=False)
-            r = run_filter(g, hist, d + X @ w, p1)
-        return w, r, d + X @ w
+    nodes = {"D": draft, "S": skill.m_pre, "Z": form["p_tilted_before"], "M": np.log1p(mastery),
+             "A": np.log1p(computed), "M games": mastery}
+    if placebo:
+        log("Placebo: each emission replaced by the one of a random earlier game of the same player")
+        pseq = placebo_sequences(seq)
+        pparams, _ = learn_form(pseq, fit_rows, restarts=2)
+        nodes["Z placebo"] = infer_form(pseq, pparams, g.player.shape)["p_tilted_before"]
 
-    log("M2: + champion mastery (games on the champion since the start of the data)")
-    ref = mastery_reference(hist, fit)
-    low_labels, ref_label = mastery_labels(ref)
-    Xm = mastery_design(hist, ref)
-    w_m, r2, off2 = fit_mastery(Xm)
-    mastery_model = "M2 + mastery"
-    preds[mastery_model] = r2.pred
-    n_params[mastery_model] = k2 = k_skill + Xm.shape[1]
+    log("Match network: P, T and Y functions")
+    preds, models = {"TrueSkill alone (no draft)": skill.pred}, {}
+    for name, inputs in ABLATIONS.items():
+        if all(k in nodes for k in inputs):
+            models[name] = MatchModel(inputs=inputs).fit(nodes, y, train)
+            preds[name] = models[name].predict(nodes)
+    best_label, valid_scores = select_match_model(nodes, y, train)
+    for p_function, y_function in FULL_MODELS:
+        m = MatchModel(p_function=p_function, y_function=y_function).fit(nodes, y, train)
+        name = f"Full model, {m.label}"
+        models[name], preds[name] = m, m.predict(nodes)
+    best = f"Full model, {best_label}"
 
-    log("M2b: + lifetime experience on the champion (mastery points)")
-    lifetime = calibrate_points_per_game(g)
-    if lifetime["used"]:
-        experience = lifetime_experience(g, hist, lifetime["points_per_game"])
-        available = np.isfinite(experience)
-        lifetime["share_of_training_slots"] = float(available[train].mean())
-        if available[train].mean() < 0.05:
-            lifetime |= {"used": False, "reason": "less than 5% of the training slots have a snapshot before the game"}
-    if lifetime["used"]:
-        life_bins = mastery_bin(np.nan_to_num(experience, nan=0.0), LIFETIME_EDGES)
-        ref_life = bin_reference(life_bins, fit, len(LIFETIME_EDGES) + 1, available)
-        Xl = np.hstack([bin_design(life_bins, ref_life, available),
-                        bin_design(mastery_bin(hist.n_champ), ref, ~available)])
-        w_l, r2, off2 = fit_mastery(Xl)
-        mastery_model = "M2b + lifetime mastery"
-        preds[mastery_model] = r2.pred
-        n_params[mastery_model] = k2 = k_skill + Xl.shape[1]
-        life_labels, life_ref_label = bin_labels(ref_life, LIFETIME_EDGES, LIFETIME_LABELS)
-        lifetime |= {"reference": life_ref_label, "effect": effect_table(life_labels, w_l[:ref_life], life_ref_label)}
-    short = mastery_model.split(" ")[0]
-
-    rule_model = f"{short} + tilt rule"
-    log("Baseline: + observed tilt rule (3 losses in a row) and last result")
-    Xr = rule_design(hist)
-    base2 = logit(np.clip(r2.pred, 1e-9, 1 - 1e-9))
-    w_r, _ = fit_logistic(Xr[train], y[train], base2[train], l2=1.0, intercept=False)
-    preds[rule_model] = expit(base2 + Xr @ w_r)
-    n_params[rule_model] = k2 + 2
-
-    log("M3: + hidden form (HMM, maximum likelihood with the forward pass)")
-    p3, tilt_fit = fit_tilt(g, hist, off2, p1, score_mask=train)
-    r3 = run_filter(g, hist, off2, p3)
-    _, em_trace = baum_welch(g, hist, off2, p3, fit, n_iter=em_iter)
-    preds["M3 + hidden form"] = r3.pred
-    n_params["M3 + hidden form"] = k2 + 6
-
-    log("Tilt decoding (forward-backward and Viterbi)")
-    decoding, gamma, path = decode_tilt(g, hist, r3, p3, truth)
-    example = tilt_example(g, hist, r3, gamma, path, truth)
-
-    log("Static Bayesian network (discretized, BDeu and BIC structure search)")
-    bn = run_static_bn(g, hist, d, fit)
-    preds["Static BN (naive structure)"] = bn.pop("pred_naive")
-    preds["Static BN (learned structure)"] = bn.pop("pred_learned")
-
-    table = {name: metrics(y[test], p[test]) for name, p in preds.items()}
-    gains = {
-        name: paired_bootstrap(y[test], p[test], preds["M0 draft"][test])
-        for name, p in preds.items() if name != "M0 draft"
+    comparisons = {
+        "D + S vs D only": ("D + S", "D only"),
+        "D + S + M vs D + S": ("D + S + M", "D + S"),
+        "D + S + M + Z vs D + S + M": ("D + S + M + Z", "D + S + M"),
+        "SSM mastery M vs computed mastery A": ("D + S + M", "D + S + A (computed mastery, no SSM)"),
+        "Real order vs placebo order": ("D + S + M + Z", "D + S + M + Z (placebo order)"),
+        "Selected model vs D only": (best, "D only"),
     }
-    if mastery_model != "M2 + mastery":
-        gains[f"{short} vs M2"] = paired_bootstrap(y[test], preds[mastery_model][test], preds["M2 + mastery"][test])
-    gains[f"M3 vs {short}"] = paired_bootstrap(y[test], preds["M3 + hidden form"][test], preds[mastery_model][test])
-    gains[f"{short} + tilt rule vs {short}"] = paired_bootstrap(
-        y[test], preds[rule_model][test], preds[mastery_model][test])
+    gains = {k: paired_bootstrap(y[test], preds[a][test], preds[b][test])
+             for k, (a, b) in comparisons.items() if a in preds and b in preds}
+    base = preds["D only"]
+    gains_vs_draft = {k: paired_bootstrap(y[test], p[test], base[test]) for k, p in preds.items() if k != "D only"}
 
+    bins_weights = models["Full model, P mastery bins, Y logistic"].weights()
+    mastery_effect = {k.replace("M: ", ""): {"logit": w, "win_prob_points": win_points(w)}
+                      for k, w in bins_weights.items() if k.startswith("M: ")}
+    linear = models["D + S + M + Z"].weights()
+
+    lp_ok = np.isfinite(g.lp)
+    skill_check = {"slots_with_lp": int(lp_ok.sum())}
+    if lp_ok.sum() > 50:
+        skill_check["spearman_skill_vs_lp"] = float(spearmanr(skill.m_pre[lp_ok], g.lp[lp_ok])[0])
+
+    shown = {"D + S + M": preds["D + S + M"], "D + S + M + Z": preds["D + S + M + Z"]}
     results = {
-        "n_games": len(g),
-        "n_players": g.n_players,
         "data": describe_games(g, hist) | (db_info or {}),
         "split": {k: int(v.sum()) for k, v in sp.items()},
-        "test_metrics": table,
-        "logloss_gain_vs_draft_and_controls": gains,
-        "bic_on_training_games": bic_table(y, preds, train, n_params),
-        "skill_filter": {"var0": p1.var0, "tau2_game": p1.tau2_game, "tau2_hour": p1.tau2_hour},
-        "lp_measurement": {k: v for k, v in lp_info.items() if k != "trials"},
-        "mastery_reference": ref_label,
-        "mastery_effect": effect_table(low_labels, w_m, ref_label),
-        "lifetime_mastery": lifetime,
-        "tilt_rule_logit": {"3+ losses in a row": float(w_r[0]), "won last game": float(w_r[1])},
-        "hidden_form": {
-            "delta": p3.delta,
-            "win_prob_points_one_tilted_player": float(100 * (expit(-p3.delta) - 0.5)),
-            "p_tilt_after_loss": {"from normal": float(p3.a[0, 0]), "from tilted": float(p3.a[0, 1])},
-            "p_tilt_after_win": {"from normal": float(p3.a[1, 0]), "from tilted": float(p3.a[1, 1])},
-            "pi0_after_break": p3.pi0,
-            "fit": tilt_fit,
-            "baum_welch_from_the_optimum": em_trace,
+        "skill_ssm": {"params": vars(skill_params), "em": skill_em, "check": skill_check},
+        "form_hmm": {
+            "pi": form_params.pi.tolist(),
+            "A": form_params.A.tolist(),
+            "B": {c: {state: dict(zip(LEVELS[e], form_params.B[e, k, :len(LEVELS[e])].tolist()))
+                      for k, state in enumerate(("normal", "tilted"))} for e, c in enumerate(CHANNELS)},
+            "performance_score": performance_score(form_params).tolist(),
+            "em": form_em,
+            "decoding": episodes(form["viterbi"], seq.order, seq.start),
+            "mean_p_tilted_before_a_game": float(form["p_tilted_before"].mean()),
+            "p_tilted_before_a_game_5_and_95_percentiles": np.quantile(form["p_tilted_before"], [0.05, 0.95]).tolist(),
         },
-        "tilt_by_losing_streak_test": tilt_table(
-            g, hist, {"M2": preds[mastery_model], "M3": preds["M3 + hidden form"]}, r3.pi_pre, test,
-            p3.delta, truth
-        ),
-        "tilt_decoding": decoding,
-        "static_bn": bn,
+        "mastery_ssm": {"params": None if mastery_params is None else vars(mastery_params), "em": mastery_em,
+                        "computed_mastery": mastery_info},
+        "match_bn": {"validation_logloss": valid_scores, "selected": best, "weights_linear": linear,
+                     "one_tilted_player_win_prob_points": win_points(linear.get("Z", 0.0)),
+                     "mastery_effect": mastery_effect},
+        "test_metrics": {k: metrics(y[test], p[test]) for k, p in preds.items()},
+        "gains": gains,
+        "gains_vs_draft": gains_vs_draft,
+        "tilt_by_losing_streak_test": tilt_by_streak(g, hist, shown, form["p_tilted_before"], test),
     }
-
-    if profile:
-        log("Profile likelihood of the tilt penalty delta")
-        rows = profile_delta(g, hist, off2, p3, train)
-        best = max(r["train_loglik"] for r in rows)
-        for r in rows:
-            r["loglik_minus_best"] = r["train_loglik"] - best
-        results["delta_profile"] = {"fitted_delta": p3.delta, "fitted_train_loglik": float(
-            -logloss(y[train], r3.pred[train]) * train.sum()), "rows": rows}
-
-    if g.complete is not None:
-        full = test & g.complete.all(axis=1)
-        if full.sum() >= 300:
-            results["test_metrics_games_with_10_complete_histories"] = {
-                name: metrics(y[full], p[full]) for name, p in preds.items()
-            }
-
-    if placebo:
-        log("Placebo: previous results shuffled within each player")
-        pr_shuffled = shuffled_prev_res(g, hist)
-        p_pl, _ = fit_tilt(g, hist, off2, p1, score_mask=train, prev_res=pr_shuffled)
-        r_pl = run_filter(g, hist, off2, p_pl, pr_shuffled)
-        results["placebo"] = {
-            "test_logloss": metrics(y[test], r_pl.pred[test])["logloss"],
-            "gain_of_real_order_over_placebo": paired_bootstrap(y[test], r3.pred[test], r_pl.pred[test]),
-            "delta": p_pl.delta,
-            "p_tilt_after_loss": p_pl.a[0].tolist(),
-            "p_tilt_after_win": p_pl.a[1].tolist(),
-        }
-
-    if gibbs_games:
-        log("Check of the mean-field approximation with Gibbs sampling")
-        idx = np.flatnonzero(train)[-gibbs_games:]
-        mask = np.zeros(len(g), dtype=bool)
-        mask[idx] = True
-        post, mf = gibbs_tilt(g, hist, r3, off2, p3, mask, n_sweeps=200, burn=50)
-        ok = np.isfinite(post) & np.isfinite(mf)
-        results["gibbs_check"] = {
-            "slots": int(ok.sum()),
-            "correlation_gibbs_vs_mean_field": float(np.corrcoef(post[ok], mf[ok])[0, 1]),
-            "mean_abs_difference": float(np.mean(np.abs(post[ok] - mf[ok]))),
-        }
-
     if truth is not None:
-        cfg = truth.config
-        tz = truth.z.ravel()
-        no_lp = run_filter(g, hist, d, p1.with_(lp=None))
+        z = truth.z.ravel()
+        viterbi = form["viterbi"].ravel()
         results["simulation_truth"] = {
-            "delta": cfg.delta, "a_loss": list(cfg.a[0]), "a_win": list(cfg.a[1]), "pi0": cfg.pi0,
-            "mastery_w_by_lifetime_games": dict(zip(MASTERY_LABELS, cfg.mastery_w)),
-            "skill_correlation_filtered_vs_true": float(np.corrcoef(r3.mu_pre[test].ravel(), truth.skill[test].ravel())[0, 1]),
-            "skill_correlation_without_lp": float(np.corrcoef(no_lp.mu_pre[test].ravel(), truth.skill[test].ravel())[0, 1]),
-            "mean_p_tilted_when_truly_tilted": float(r3.pi_post.ravel()[tz == 1].mean()),
-            "mean_p_tilted_when_not_tilted": float(r3.pi_post.ravel()[tz == 0].mean()),
+            "true_skill_drift_q": truth.config.drift_sd ** 2,
+            "true_initial_skill_var": truth.config.skill_sd ** 2,
+            "corr_skill_estimate_vs_true_skill": float(np.corrcoef(skill.m_pre.ravel(), truth.skill.ravel())[0, 1]),
+            "true_share_tilted": float(z.mean()),
+            "auc_p_tilted_before_vs_truth": auc(z, form["p_tilted_before"].ravel()),
+            "auc_p_tilted_smoothed_vs_truth": auc(z, form["p_tilted_smoothed"].ravel()),
+            "viterbi_precision": float(z[viterbi == 1].mean()) if viterbi.any() else float("nan"),
+            "viterbi_recall": float(viterbi[z == 1].mean()),
+            "true_points_per_game": truth.config.points_per_game,
+            "spearman_mastery_vs_true_lifetime_games": float(spearmanr(mastery.ravel(), truth.lifetime_games.ravel())[0]),
         }
-
     if out_dir is not None:
-        write_outputs(Path(out_dir), results, preds, y, test, example)
+        write_outputs(Path(out_dir), results, preds, y, test, best, g, form, seq,
+                      None if truth is None else truth.z)
     return results

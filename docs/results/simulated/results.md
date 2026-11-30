@@ -5,188 +5,145 @@
 - games: 80000
 - players: 3000
 - champions: 60
-- days covered: 66.72
-- blue win rate: 0.5178
-- games per player median: 266
+- days covered: 66.74
+- blue win rate: 0.5207
+- games per player median: 265
 - games per player p90: 313
-- games per player max: 389
+- games per player max: 404
 - players with 20 games or more: 3000
 - slots with a previous game: 0.9962
-- slots after a break over 2h: 0.2836
-- slots after 0 1 2 3plus losses: 0.5, 0.2478, 0.1242, 0.128
-- slots first game on the champion: 0.1814
-- slots with rank lp: 0.9859
-- slots with a new lp snapshot: 0.1827
+- slots after a break over 2h: 0.2784
+- slots after 0 1 2 3plus losses: 0.5, 0.2483, 0.1238, 0.1278
+- slots first game on the champion: 0.1816
+- slots with rank lp: 0.9861
 
-## Prediction of the test games
+Split in time order: warm-up 24000, training 40000, test 16000 games. The three chains are learned on the warm-up and training games, the match network on the training games, and everything is evaluated on the test games.
 
-Split in time order: warm-up 24000, training 40000, test 16000 games.
+## S: skill (TrueSkill state space model)
 
-| Model | Log-loss | Accuracy | Brier | AUC |
-|---|---|---|---|---|
-| M0 draft | 0.6794 | 0.5736 | 0.2431 | 0.5954 |
-| M1a static skill | 0.6791 | 0.5724 | 0.2430 | 0.5988 |
-| M1b dynamic skill | 0.6768 | 0.5773 | 0.2419 | 0.6027 |
-| M2 + mastery | 0.6736 | 0.5837 | 0.2404 | 0.6118 |
-| M2b + lifetime mastery | 0.6734 | 0.5839 | 0.2403 | 0.6121 |
-| M2b + tilt rule | 0.6726 | 0.5817 | 0.2399 | 0.6139 |
-| M3 + hidden form | 0.6716 | 0.5849 | 0.2395 | 0.6160 |
-| Static BN (naive structure) | 0.6821 | 0.5713 | 0.2443 | 0.5929 |
-| Static BN (learned structure) | 0.6783 | 0.5771 | 0.2426 | 0.5972 |
+- S(i,n) = A_s S(i,n-1) + noise(Q_s), S(i,1) ~ N(0, Sigma0); P(Y=1) = sigmoid(S_blue - S_red)
+- A_s = 0.9952, Q_s = 0.000100, Sigma0 = 0.0130
+- EM: 3 restarts, final log-likelihood -44260.4, -44286.8, -44256.9 (iterations 29, 49, 94)
+- Check: rank correlation between the skill before the game and the LP, 0.547 on 788920 slots
 
-Log-loss gain (positive = better), 95% bootstrap interval:
+## Z: form (hidden Markov model)
 
-| Comparison | Gain | Interval |
-|---|---|---|
-| M1a static skill vs M0 draft | 0.0003 | [-0.0017, 0.0022] |
-| M1b dynamic skill vs M0 draft | 0.0026 | [0.0014, 0.0038] |
-| M2 + mastery vs M0 draft | 0.0058 | [0.0041, 0.0074] |
-| M2b + lifetime mastery vs M0 draft | 0.0060 | [0.0043, 0.0076] |
-| M2b + tilt rule vs M0 draft | 0.0067 | [0.0048, 0.0084] |
-| M3 + hidden form vs M0 draft | 0.0077 | [0.0057, 0.0094] |
-| Static BN (naive structure) vs M0 draft | -0.0027 | [-0.0052, -0.0003] |
-| Static BN (learned structure) vs M0 draft | 0.0011 | [-0.0004, 0.0027] |
-| M2b vs M2 | 0.0002 | [-0.0002, 0.0006] |
-| M3 vs M2b | 0.0017 | [0.0009, 0.0025] |
-| M2b + tilt rule vs M2b | 0.0007 | [0.0001, 0.0014] |
+- pi_z (start of a session: first game or more than 2 hours since the last one): normal 0.919, tilted 0.081
+- A_z: P(tilted | normal before) = 0.110, P(tilted | tilted before) = 0.676
+- EM: 5 restarts, final log-likelihood -1844719.6, -1845360.1, -1844663.9, -1848952.5, -1844705.2 (iterations 201, 201, 201, 201, 201)
+- P(tilted) before a game (forward): mean 0.172, 5th to 95th percentile 0.081 to 0.395
 
-## Model selection on the training games (BIC)
-
-One-step-ahead log-likelihood of the filtered models on the training games, the draft model taken as given. The draft and static skill models are left out: they are fitted on these games at once, so their log-likelihood is in-sample. Negative delta BIC = better than M1b.
-
-| Model | Log-likelihood | Parameters | Delta BIC vs M1b |
+| Emission | Level | P(level / normal) | P(level / tilted) |
 |---|---|---|---|
-| M1b dynamic skill | -27001.2 | 3 | 0.0 |
-| M2 + mastery | -26857.5 | 6 | -255.6 |
-| M2b + lifetime mastery | -26840.3 | 10 | -247.6 |
-| M2b + tilt rule | -26805.7 | 12 | -295.6 |
-| M3 + hidden form | -26790.4 | 16 | -283.9 |
+| gold | low | 0.275 | 0.617 |
+| gold | middle | 0.350 | 0.251 |
+| gold | high | 0.375 | 0.132 |
+| result | loss | 0.480 | 0.595 |
+| result | win | 0.520 | 0.405 |
+| deaths | low | 0.371 | 0.151 |
+| deaths | middle | 0.346 | 0.272 |
+| deaths | high | 0.283 | 0.577 |
 
-## Skill
+Viterbi decoding: share of slots decoded tilted 0.05639, episodes 12134, mean episode length 3.718
 
-- Kalman filter: initial variance 0.01, drift per game 0.0, drift per hour 0.0001
-- Rank / LP not used: no gain on the training games
+## M: champion mastery (state space model)
 
-## Champion mastery
+- Hidden M(i,c,n) = lifetime games of player i on champion c before game n; at each game on the champion M(n+1) = A_m M(n) + b_m + noise(Q_m)
+- Observation: mastery points at a snapshot taken before game n = C_m M(i,c,n) + noise(R_m), so C_m is the number of mastery points per game
+- A_m = 1.0000, b_m = 1.000, C_m = 799.8, Q_m = 0.0000, R_m = 1.526e+04 (sd 124 points), mu0 = 0.00, Sigma0 = 753.3 (sd 27.4 games)
+- Learned on 3000 players with a complete history (189650 snapshots)
+- EM: 3 restarts, final log-likelihood -1873808.2, -1932612.7, -1920217.7 (iterations 27, 301, 301)
+- Direct calibration for comparison: 800 points per game on 82723 player-champion pairs (3000 players)
 
-Reference: 20+ games.
+## Match network (P, T, Y)
 
-| Games on the champion | Logit | Win probability points |
-|---|---|---|
-| 0 games | -0.173 | -4.31 |
-| 1-4 games | -0.067 | -1.68 |
-| 5-19 games | -0.009 | -0.22 |
-| 20+ games | 0.000 | 0.00 |
+Validation log-loss (last 20% of the training games) of the candidate functions:
 
-## Lifetime experience on the champion (mastery points)
+- P linear, Y logistic: 0.6721
+- P linear, Y random forest: 0.6741
+- P mastery bins, Y logistic: 0.6717
+- P mastery bins, Y random forest: 0.6753
 
-- 800 mastery points per ranked game (median 800), calibrated on 82855 player-champion pairs (3000 players) between two snapshots
-- Share of the training slots with a snapshot before the game: 0.852
-- Lifetime games = points at the last snapshot before the game / points per game (rounded) + games on the champion since that snapshot
+Selected: Full model, P mastery bins, Y logistic.
 
-Reference: 100+ games.
+Weights of the linear model (P = w_S S + w_Z P(tilted) + w_M M, T = sum over the team, Y = sigmoid(w_D D + T_blue - T_red + blue side)):
+
+- D: 0.8999
+- S: 1.0480
+- M: 0.0395
+- Z: -0.2484
+- blue side: -0.0301
+- One player surely tilted instead of surely normal: -6.18 win probability points (compare with the spread of P(tilted) above)
+
+Mastery effect (P with mastery bins), reference: 100+ games:
 
 | Lifetime games on the champion | Logit | Win probability points |
 |---|---|---|
-| 0 games | -0.211 | -5.26 |
-| 1-4 games | -0.102 | -2.55 |
-| 5-19 games | -0.030 | -0.76 |
-| 20-99 games | -0.019 | -0.48 |
-| 100+ games | 0.000 | 0.00 |
+| 0 games | -0.179 | -4.45 |
+| 1-4 games | -0.092 | -2.30 |
+| 5-19 games | -0.030 | -0.74 |
+| 20-99 games | -0.007 | -0.16 |
 
-## Hidden form (tilt)
+## Prediction of the test games
 
-- delta = 0.694 (one tilted player: -16.7 win probability points in an even game)
-- P(tilted | loss): 0.090 from normal, 0.497 from tilted
-- P(tilted | win): 0.001 from normal, 0.500 from tilted
-- P(tilted) after a break: 0.025
-- Observed rule on top of the mastery model: 3+ losses in a row -0.006, won last game 0.052 (logit)
-- Placebo (results shuffled within each player): test log-loss 0.6721, gain of the real order 0.0005 [-0.0000, 0.0009], delta = 1.846
-- Gibbs check on 20000 slots: correlation 0.887, mean absolute difference 0.019
-
-delta and the tilt frequency trade off against each other; their product, the expected penalty delta * P(tilted), is the identified quantity.
-
-| Losses in a row | n | Observed | M2 | M3 | P(tilted) | Penalty (logit) | True penalty |
-|---|---|---|---|---|---|---|---|
-| 0 | 79967 | 0.506 | 0.500 | 0.506 | 0.023 | 0.0160 | 0.0187 |
-| 1 | 39484 | 0.498 | 0.500 | 0.496 | 0.081 | 0.0561 | 0.0555 |
-| 2 | 19838 | 0.491 | 0.500 | 0.494 | 0.102 | 0.0708 | 0.0720 |
-| 3+ | 20711 | 0.488 | 0.498 | 0.490 | 0.112 | 0.0775 | 0.0812 |
-
-### Profile likelihood of delta
-
-For each fixed delta, the transitions are fitted again by maximum likelihood on the training games. A flat profile means the data cannot tell a rare strong tilt from a frequent weak one.
-
-| delta | Log-likelihood minus best | Mean P(tilted) | Expected penalty | P(tilted | loss, normal) |
+| Model | Log-loss | Accuracy | Brier | AUC |
 |---|---|---|---|---|
-| 0.10 | -10.9 | 0.317 | 0.0317 | 0.679 |
-| 0.20 | -2.8 | 0.227 | 0.0455 | 0.330 |
-| 0.40 | -1.1 | 0.152 | 0.0607 | 0.158 |
-| 0.80 | 0.0 | 0.040 | 0.0317 | 0.076 |
-| 1.60 | -1.8 | 0.018 | 0.0288 | 0.039 |
-| 3.20 | -5.0 | 0.011 | 0.0358 | 0.025 |
+| TrueSkill alone (no draft) | 0.6911 | 0.5265 | 0.2490 | 0.5368 |
+| D only | 0.6767 | 0.5717 | 0.2419 | 0.6002 |
+| D + S | 0.6747 | 0.5773 | 0.2409 | 0.6077 |
+| D + S + M | 0.6720 | 0.5831 | 0.2396 | 0.6153 |
+| D + S + M + Z | 0.6703 | 0.5851 | 0.2388 | 0.6200 |
+| D + S + A (computed mastery, no SSM) | 0.6720 | 0.5826 | 0.2396 | 0.6153 |
+| D + S + M + Z (placebo order) | 0.6720 | 0.5826 | 0.2396 | 0.6153 |
+| Full model, P linear, Y logistic | 0.6703 | 0.5851 | 0.2388 | 0.6200 |
+| Full model, P linear, Y random forest | 0.6736 | 0.5786 | 0.2404 | 0.6108 |
+| Full model, P mastery bins, Y logistic | 0.6700 | 0.5857 | 0.2387 | 0.6210 |
+| Full model, P mastery bins, Y random forest | 0.6736 | 0.5777 | 0.2404 | 0.6117 |
 
-### Decoding (forward-backward and Viterbi)
+Log-loss gain (positive = better), paired bootstrap 95% interval:
 
-- share of slots decoded tilted: 0
-- episodes: 0
-- mean episode length: 0
-- mean smoothed p tilted: 0.05808
-- slots with smoothed p tilted over 0.5: 0
-- true share tilted: 0.1047
-- true episodes: 48717
-- true mean episode length: 1.72
-- true share tilted in top 10pct smoothed: 0.2931
-- auc smoothed p tilted vs truth: 0.7555
-- auc filtered p tilted vs truth: 0.7531
-- viterbi precision: nan
-- viterbi recall: 0
+| Comparison | Gain | Interval |
+|---|---|---|
+| D + S vs D only | 0.0020 | [0.0013, 0.0028] |
+| D + S + M vs D + S | 0.0027 | [0.0012, 0.0041] |
+| D + S + M + Z vs D + S + M | 0.0017 | [0.0011, 0.0023] |
+| SSM mastery M vs computed mastery A | -0.0000 | [-0.0000, 0.0000] |
+| Real order vs placebo order | 0.0017 | [0.0011, 0.0023] |
+| Selected model vs D only | 0.0067 | [0.0050, 0.0083] |
 
-## Static Bayesian network
+Gain over the draft alone:
 
-- Skill variable: rank / LP
-- BDeu score: naive structure -449377.7, learned -442220.9
-- BIC score: naive structure -449046.0, learned -442289.5
-- Edges learned with BDeu: Draft -> Win, Mastery -> Win, RecentForm -> Skill, Skill -> Mastery, TiltRule -> RecentForm, TiltRule -> Skill
-- Edges learned with BIC: Draft -> Win, Mastery -> Win, RecentForm -> Skill, TiltRule -> RecentForm, TiltRule -> Skill
+| Comparison | Gain | Interval |
+|---|---|---|
+| TrueSkill alone (no draft) | -0.0144 | [-0.0171, -0.0118] |
+| D + S | 0.0020 | [0.0013, 0.0028] |
+| D + S + M | 0.0047 | [0.0031, 0.0063] |
+| D + S + M + Z | 0.0064 | [0.0046, 0.0081] |
+| D + S + A (computed mastery, no SSM) | 0.0047 | [0.0031, 0.0063] |
+| D + S + M + Z (placebo order) | 0.0047 | [0.0031, 0.0063] |
+| Full model, P linear, Y logistic | 0.0064 | [0.0046, 0.0081] |
+| Full model, P linear, Y random forest | 0.0031 | [0.0016, 0.0045] |
+| Full model, P mastery bins, Y logistic | 0.0067 | [0.0050, 0.0083] |
+| Full model, P mastery bins, Y random forest | 0.0031 | [0.0019, 0.0043] |
 
-P(blue wins | one variable), from the lowest to the highest bin of the blue minus red difference (variable elimination in the learned network):
+## Form and losing streaks (test games)
 
-- Draft: 0.393, 0.475, 0.518, 0.565, 0.640
-- Skill: 0.518, 0.518, 0.518, 0.518, 0.518
-- Mastery: 0.474, 0.517, 0.562
-- TiltRule: 0.518, 0.518, 0.518
-- RecentForm: 0.518, 0.518, 0.518
-
-Combined evidence:
-
-- blue: more players on 3+ losses and lower mastery: 0.474
-- blue: fewer players on 3+ losses and higher mastery: 0.562
-- blue: weaker draft, more players on 3+ losses: 0.393
+| Losses in a row | n | Observed win rate | Without Z | With Z | Mean P(tilted) |
+|---|---|---|---|---|---|
+| 0 | 80015 | 0.506 | 0.501 | 0.502 | 0.162 |
+| 1 | 39538 | 0.496 | 0.500 | 0.500 | 0.174 |
+| 2 | 19884 | 0.495 | 0.499 | 0.498 | 0.188 |
+| 3+ | 20563 | 0.489 | 0.497 | 0.495 | 0.202 |
 
 ## Simulation: true values
 
-```
-{
-  "delta": 0.4,
-  "a_loss": [
-    0.15,
-    0.7
-  ],
-  "a_win": [
-    0.02,
-    0.4
-  ],
-  "pi0": 0.03,
-  "mastery_w_by_lifetime_games": {
-    "0 games": -0.25,
-    "1-4 games": -0.1,
-    "5-19 games": -0.03,
-    "20+ games": 0.0
-  },
-  "skill_correlation_filtered_vs_true": 0.7306023435531069,
-  "skill_correlation_without_lp": 0.7298263914924612,
-  "mean_p_tilted_when_truly_tilted": 0.10525670068236895,
-  "mean_p_tilted_when_not_tilted": 0.052555122212311414
-}
-```
+- true skill drift q: 0.0004
+- true initial skill var: 0.1225
+- corr skill estimate vs true skill: 0.5809
+- true share tilted: 0.1063
+- auc p tilted before vs truth: 0.7228
+- auc p tilted smoothed vs truth: 0.8724
+- viterbi precision: 0.5814
+- viterbi recall: 0.3084
+- true points per game: 800
+- spearman mastery vs true lifetime games: 0.7539
