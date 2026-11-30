@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from pgm_data.client import ApiUnavailableError
-from pgm_data.crawler import PopulationCrawler
+from pgm_data.crawler import KEY_POLL_INTERVAL_S, SAME_KEY_CHECK_S, PopulationCrawler, wait_for_new_key
 from pgm_data.db import connect, enroll_population_players, insert_mastery_snapshot
 from pgm_data.mastery import import_mastery, snapshot_mastery
 
@@ -185,6 +185,27 @@ class TestPopulationCrawler(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestWaitForNewKey(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = MagicMock()
+        self.client.api_key = "RGAPI-old"
+
+    def test_a_new_key_in_the_env_file_resumes_at_the_next_poll(self) -> None:
+        reload = MagicMock(side_effect=["RGAPI-old", "RGAPI-new"])
+        with patch("pgm_data.crawler.time.sleep") as sleep:
+            wait_for_new_key(self.client, reload)
+        self.assertEqual(sleep.call_count, 2)
+        self.client.set_api_key.assert_called_once_with("RGAPI-new")
+
+    def test_the_rejected_key_is_tried_again_when_it_is_accepted(self) -> None:
+        self.client.key_is_valid.side_effect = [False, True]
+        with patch("pgm_data.crawler.time.sleep") as sleep:
+            wait_for_new_key(self.client, MagicMock(return_value="RGAPI-old"))
+        self.assertEqual(sleep.call_count, 2 * SAME_KEY_CHECK_S // KEY_POLL_INTERVAL_S)
+        self.assertEqual(self.client.key_is_valid.call_count, 2)
+        self.client.set_api_key.assert_not_called()
 
 
 class TestMasterySnapshot(unittest.TestCase):

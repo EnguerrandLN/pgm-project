@@ -20,6 +20,7 @@ from pgm_data.db import (
 logger = logging.getLogger(__name__)
 
 KEY_POLL_INTERVAL_S: int = 60
+SAME_KEY_CHECK_S: int = 300
 UNAVAILABLE_PAUSE_S: int = 60
 PROGRESS_LOG_EVERY: int = 100
 
@@ -204,12 +205,17 @@ def wait_for_new_key(client: RiotApiClient, reload_api_key: Callable[[], Optiona
         KEY_POLL_INTERVAL_S,
     )
     rejected_key: str = client.api_key
+    waited: int = 0
     while True:
         time.sleep(KEY_POLL_INTERVAL_S)
+        waited += KEY_POLL_INTERVAL_S
         new_key: Optional[str] = reload_api_key()
         if new_key and new_key != rejected_key:
             client.set_api_key(new_key)
             logger.info("New API key detected, resuming.")
+            return
+        if waited % SAME_KEY_CHECK_S == 0 and client.key_is_valid():
+            logger.info("The API key is accepted again, resuming.")
             return
 
 

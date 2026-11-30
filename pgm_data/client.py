@@ -108,6 +108,14 @@ class RiotApiClient:
         self.api_key = api_key
         self._session.headers.update({"X-Riot-Token": api_key})
 
+    def key_is_valid(self) -> bool:
+        url = f"{self.platform_url}/lol/status/v4/platform-data"
+        self._rate_limiter.acquire(urlparse(url).netloc)
+        try:
+            return self._session.get(url, timeout=REQUEST_TIMEOUT_S).status_code == 200
+        except requests.exceptions.RequestException:
+            return False
+
     def _request(self, url: str) -> Optional[dict]:
         host: str = urlparse(url).netloc
         backoff: float = INITIAL_BACKOFF_S
