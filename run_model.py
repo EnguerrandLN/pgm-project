@@ -28,6 +28,8 @@ def main() -> None:
     parser.add_argument("--until", metavar="YYYY-MM-DD", help="Last day (UTC, excluded) of the games used.")
     parser.add_argument("--out", default=None, help="Output folder (default: results/<real|simulated>).")
     parser.add_argument("--restarts", type=int, default=5, help="Random restarts of the EM of the form HMM.")
+    parser.add_argument("--n-boot", type=int, default=200,
+                        help="Bootstrap refits of the match network for the error bars of experiments 2 and 3.")
     parser.add_argument("--n-games", type=int, default=80000, help="Number of simulated games.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-placebo", action="store_true")
@@ -41,7 +43,7 @@ def main() -> None:
         db_info = db_summary(args.db)
     out = Path(args.out) if args.out else RESULTS_DIR / ("simulated" if args.simulate else "real")
     run_pipeline(games, out_dir=out, placebo=not args.no_placebo, truth=truth, db_info=db_info,
-                 restarts=args.restarts)
+                 restarts=args.restarts, n_boot=args.n_boot)
     print(f"Results written to {out}")
 
 

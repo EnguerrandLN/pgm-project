@@ -20,7 +20,9 @@ from pgm_model.data import (
     lifetime_experience,
     load_games,
     own_result,
+    team_diff,
 )
+from pgm_model.experiments import bootstrap_accuracy, mirrored_matches, win_curves
 from pgm_model.form_hmm import (
     HMMParams,
     Sequences,
@@ -42,19 +44,21 @@ PI = np.array([0.7, 0.3])
 A = np.array([[0.8, 0.2], [0.4, 0.6]])
 
 
-def enumerate_hmm(lik, start, pi, a):
+def enumerate_hmm(lik, start, pi, a, u=None):
     n = len(lik)
-    total, marg, xi = 0.0, np.zeros((n, 2)), np.zeros((2, 2))
+    a = a[None] if a.ndim == 2 else a
+    u = np.zeros(n, dtype=int) if u is None else u
+    total, marg, xi = 0.0, np.zeros((n, 2)), np.zeros(a.shape)
     best, best_p = None, -1.0
     for zs in itertools.product((0, 1), repeat=n):
         p = 1.0
         for k in range(n):
-            p *= (pi[zs[k]] if start[k] else a[zs[k - 1], zs[k]]) * lik[k, zs[k]]
+            p *= (pi[zs[k]] if start[k] else a[u[k], zs[k - 1], zs[k]]) * lik[k, zs[k]]
         total += p
         marg[np.arange(n), zs] += p
         for k in range(1, n):
             if not start[k]:
-                xi[zs[k - 1], zs[k]] += p
+                xi[u[k], zs[k - 1], zs[k]] += p
         if p > best_p:
             best, best_p = np.array(zs), p
     return marg / total, xi / total, np.log(total), best
@@ -207,9 +211,35 @@ def test_forward_backward_and_viterbi_match_enumeration():
     gamma, xi, loglik, _, _ = forward_backward(lik, start, PI, A)
     marg, xi_exact, loglik_exact, best = enumerate_hmm(lik, start, PI, A)
     assert np.allclose(gamma, marg)
-    assert np.allclose(xi, xi_exact)
+    assert np.allclose(xi, xi_exact[0])
     assert loglik == pytest.approx(loglik_exact)
     assert viterbi(lik, start, PI, A).tolist() == best.tolist()
+
+
+def test_transitions_that_depend_on_the_previous_game_match_enumeration():
+    rng = np.random.default_rng(3)
+    lik = rng.uniform(0.1, 0.9, (7, 2))
+    start = np.array([True, False, False, True, False, False, False])
+    stack = rng.dirichlet([1.0, 1.0], size=(2, 2))
+    u = np.array([0, 1, 0, 0, 0, 1, 1])
+    gamma, xi, loglik, _, _ = forward_backward(lik, start, PI, stack, u)
+    marg, xi_exact, loglik_exact, best = enumerate_hmm(lik, start, PI, stack, u)
+    assert np.allclose(gamma, marg)
+    assert np.allclose(xi, xi_exact)
+    assert loglik == pytest.approx(loglik_exact)
+    assert viterbi(lik, start, PI, stack, u).tolist() == best.tolist()
+
+
+def test_shared_parameters_as_prior_pull_a_single_player_toward_them():
+    rng = np.random.default_rng(4)
+    obs, start, _ = sample_hmm(rng, 1, 40, PI, A, np.array([[[0.6, 0.3, 0.1], [0.1, 0.3, 0.6]],
+                                                             [[0.5, 0.5, 0.0], [0.5, 0.5, 0.0]],
+                                                             [[0.1, 0.3, 0.6], [0.6, 0.3, 0.1]]]))
+    shared = random_params(np.random.default_rng(5))
+    own, _ = baum_welch(obs, start, shared, n_iter=50)
+    pulled, _ = baum_welch(obs, start, shared, n_iter=50, toward=shared, strength=1e6)
+    assert np.allclose(pulled.A, shared.A, atol=1e-3) and np.allclose(pulled.B, shared.B, atol=1e-3)
+    assert not np.allclose(own.B, shared.B, atol=1e-3)
 
 
 def test_forward_prediction_uses_only_the_previous_games():
@@ -327,3 +357,44 @@ def test_match_model_features_are_team_differences_or_team_sums():
     assert np.allclose(X[:, 1:3], np.c_[nodes["S"][:, :5].sum(axis=1), nodes["S"][:, 5:].sum(axis=1)])
     X = MatchModel(p_function="mastery bins").features(nodes)
     assert X.shape == (n, 1 + 2 + 4)
+
+
+def random_nodes(rng, n):
+    games = rng.integers(0, 300, (n, 10)).astype(float)
+    return {"D": rng.normal(size=n), "S": rng.normal(size=(n, 10)), "Z": rng.random((n, 10)),
+            "M": np.log1p(games), "M games": games}
+
+
+def test_player_function_gives_the_logit_of_the_match_network():
+    rng = np.random.default_rng(8)
+    nodes = random_nodes(rng, 3000)
+    y = (rng.random(3000) < 0.5).astype(float)
+    m = MatchModel(p_function="mastery bins").fit(nodes, y, np.ones(3000, dtype=bool))
+    w = m.weights()
+    logit = w["D"] * nodes["D"] + team_diff(m.player_function(nodes)) + w["blue side"]
+    assert np.allclose(expit(logit), m.predict(nodes))
+
+
+def test_mastery_curves_start_even_and_grow_with_the_number_of_players():
+    rng = np.random.default_rng(9)
+    nodes = random_nodes(rng, 20000)
+    y = (rng.random(20000) < expit(0.3 * team_diff(nodes["M"]))).astype(float)
+    model = MatchModel(p_function="linear").fit(nodes, y, np.ones(20000, dtype=bool))
+    base = mirrored_matches(nodes, np.ones(20000, dtype=bool), 50, rng)
+    subsets = [np.argsort(rng.random((50, 5)), axis=1)[:, :k] for k in range(1, 6)]
+    curves = win_curves(model, base, 10.0, subsets, np.array([0.0, 10.0, 200.0]))
+    assert np.allclose(curves[:, 1], expit(model.weights()["blue side"]))
+    assert np.all(np.diff(curves[:, 2]) > 0) and np.all(np.diff(curves[:, 0]) < 0)
+    red = win_curves(model, base, 10.0, subsets, np.array([0.0, 10.0, 200.0]), side="red")
+    assert np.allclose(red[:, 1], expit(-model.weights()["blue side"]))
+    assert np.all(np.diff(red[:, 2]) > 0)
+
+
+def test_bootstrap_accuracy_is_paired_with_the_draft():
+    rng = np.random.default_rng(10)
+    y = (rng.random(500) < 0.5).astype(float)
+    p = rng.random(500)
+    rows = bootstrap_accuracy(y, [p, p, 1 - p], n_boot=200)
+    assert rows[0]["accuracy"] == np.mean((p > 0.5) == (y > 0.5))
+    assert rows[1]["gain_vs_draft"] == rows[1]["gain_low"] == rows[1]["gain_high"] == 0.0
+    assert rows[2]["gain_low"] <= rows[2]["gain_vs_draft"] <= rows[2]["gain_high"]

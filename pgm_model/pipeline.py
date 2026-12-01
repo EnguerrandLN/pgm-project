@@ -1,11 +1,12 @@
 from pathlib import Path
 
 import numpy as np
-from scipy.special import expit
 from scipy.stats import spearmanr
 
 from .data import Games, compute_history, own_result, time_split
 from .evaluate import auc, describe_games, metrics, paired_bootstrap, write_outputs
+from .experiments import run_experiments, win_points
+from .form_checks import compare_form_variants, per_player_form
 from .form_hmm import CHANNELS, LEVELS, form_sequences, infer_form, learn_form, performance_score, placebo_sequences
 from .logistic import cross_fitted_draft
 from .match_bn import MatchModel, select_match_model
@@ -48,12 +49,8 @@ def episodes(path: np.ndarray, order: np.ndarray, start: np.ndarray) -> dict:
             "mean_episode_length": float(seq.sum() / n) if n else 0.0}
 
 
-def win_points(logit_effect: float) -> float:
-    return float(100 * (expit(logit_effect) - 0.5))
-
-
 def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, truth: SimTruth | None = None,
-                 db_info: dict | None = None, restarts: int = 5, log=print) -> dict:
+                 db_info: dict | None = None, restarts: int = 5, n_boot: int = 200, log=print) -> dict:
     hist = compute_history(g)
     sp = time_split(g)
     fit, train, test = sp["warmup"] | sp["train"], sp["train"], sp["test"]
@@ -149,6 +146,10 @@ def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, tr
         "gains_vs_draft": gains_vs_draft,
         "tilt_by_losing_streak_test": tilt_by_streak(g, hist, shown, form["p_tilted_before"], test),
     }
+    results["experiments"] = run_experiments(nodes, y, train, test, models, models[best].p_function, n_boot, log)
+    log("Form HMM checks: variants of Delta, per-player parameters")
+    results["form_checks"] = {"variants": compare_form_variants(g, hist, n_fit, nodes, y, train, test, log=log),
+                              "per_player": per_player_form(g, seq, form_params, n_fit, test)}
     if truth is not None:
         z = truth.z.ravel()
         viterbi = form["viterbi"].ravel()

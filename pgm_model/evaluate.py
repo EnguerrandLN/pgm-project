@@ -193,6 +193,12 @@ def report_lines(results: dict) -> list[str]:
     if "simulation_truth" in results:
         lines += ["", "## Simulation: true values", ""]
         lines += [f"- {k.replace('_', ' ')}: {_fmt(v)}" for k, v in results["simulation_truth"].items()]
+    if "experiments" in results:
+        from .experiments import experiment_lines
+        lines += experiment_lines(results["experiments"])
+    if "form_checks" in results:
+        from .form_checks import form_check_lines
+        lines += form_check_lines(results["form_checks"])
     return lines
 
 
@@ -362,3 +368,9 @@ def _plots(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.nd
     plot_streak(plt, out_dir, results)
     plot_mastery(plt, out_dir, results)
     plot_tilt_example(plt, out_dir, g, form, seq, truth_z)
+    if "experiments" in results:
+        from .experiments import plot_experiments
+        plot_experiments(plt, out_dir, results["experiments"])
+    if "form_checks" in results:
+        from .form_checks import plot_form_checks
+        plot_form_checks(plt, out_dir, results["form_checks"])

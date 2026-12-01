@@ -78,6 +78,11 @@ class MatchModel:
             return expit(X @ self.coef_ + self.bias_)
         return self.forest_.predict_proba(X)[:, 1]
 
+    def player_function(self, nodes: dict) -> np.ndarray:
+        w = dict(zip(self.names_, self.coef_))
+        names, parts = self._components(nodes)
+        return sum(w[name] * x for name, x in zip(names, parts))
+
     def weights(self) -> dict:
         if self.coef_ is None:
             return {}
