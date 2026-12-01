@@ -147,3 +147,64 @@ Gain over the draft alone:
 - viterbi recall: 0.3084
 - true points per game: 800
 - spearman mastery vs true lifetime games: 0.7539
+
+## Experiment 1: accuracy of each network
+
+The chains are learned once. For each combination, the player function (P mastery bins) and the Y function are fitted again on the training games, then evaluated on the test games. Interval: bootstrap over the test games; gain: paired with the draft alone, same Y function.
+
+| Network | Y function | Accuracy | 95% interval | Gain vs draft | 95% interval | Log-loss | AUC |
+|---|---|---|---|---|---|---|---|
+| draft | logistic | 0.5717 | [0.5641, 0.5796] | +0.0000 | [+0.0000, +0.0000] | 0.6767 | 0.6002 |
+| draft + skill | logistic | 0.5773 | [0.5694, 0.5848] | +0.0056 | [+0.0008, +0.0105] | 0.6747 | 0.6077 |
+| draft + form | logistic | 0.5743 | [0.5668, 0.5821] | +0.0026 | [-0.0018, +0.0069] | 0.6749 | 0.6058 |
+| draft + mastery | logistic | 0.5772 | [0.5694, 0.5844] | +0.0055 | [-0.0000, +0.0107] | 0.6737 | 0.6094 |
+| draft + skill + form | logistic | 0.5794 | [0.5721, 0.5874] | +0.0077 | [+0.0024, +0.0126] | 0.6730 | 0.6126 |
+| draft + skill + mastery | logistic | 0.5820 | [0.5747, 0.5895] | +0.0103 | [+0.0037, +0.0164] | 0.6717 | 0.6161 |
+| draft + form + mastery | logistic | 0.5789 | [0.5710, 0.5859] | +0.0072 | [+0.0011, +0.0134] | 0.6719 | 0.6148 |
+| draft + skill + form + mastery | logistic | 0.5857 | [0.5779, 0.5934] | +0.0140 | [+0.0076, +0.0203] | 0.6700 | 0.6210 |
+| draft | random forest | 0.5693 | [0.5617, 0.5770] | +0.0000 | [+0.0000, +0.0000] | 0.6783 | 0.5960 |
+| draft + skill | random forest | 0.5751 | [0.5675, 0.5830] | +0.0058 | [+0.0009, +0.0110] | 0.6767 | 0.6027 |
+| draft + form | random forest | 0.5727 | [0.5647, 0.5807] | +0.0034 | [-0.0017, +0.0084] | 0.6763 | 0.6026 |
+| draft + mastery | random forest | 0.5758 | [0.5680, 0.5829] | +0.0065 | [+0.0006, +0.0119] | 0.6750 | 0.6066 |
+| draft + skill + form | random forest | 0.5782 | [0.5707, 0.5863] | +0.0089 | [+0.0035, +0.0145] | 0.6753 | 0.6062 |
+| draft + skill + mastery | random forest | 0.5770 | [0.5691, 0.5842] | +0.0077 | [+0.0021, +0.0134] | 0.6746 | 0.6085 |
+| draft + form + mastery | random forest | 0.5792 | [0.5712, 0.5872] | +0.0099 | [+0.0042, +0.0158] | 0.6736 | 0.6109 |
+| draft + skill + form + mastery | random forest | 0.5777 | [0.5698, 0.5856] | +0.0084 | [+0.0028, +0.0138] | 0.6736 | 0.6117 |
+
+## Experiment 2: form and player function
+
+Player function P = w_S S + w_Z Z + w_M M (P mastery bins, Y logistic) of 2000 player states drawn from the test games (skill and mastery inferred by the filters from the real observation sequences), with Z set to 0 (normal) then 1 (tilted). Interval: 200 refits of the match network on bootstrap samples of the training games. Team win probability points: one player of an otherwise even match goes from normal to tilted. The forward P(tilted) of the data stays between its 5th and 95th percentile, so the last column is the change the data can actually produce.
+
+| Form | P normal | P tilted | Difference | Team win probability points | Realistic change (points) |
+|---|---|---|---|---|---|
+| form HMM | -0.037 [-0.064, -0.014] | -0.287 [-0.348, -0.226] | -0.250 [-0.307, -0.186] | -6.21 [-7.61, -4.65] | -1.96 [-2.40, -1.46] |
+| placebo order | -0.037 [-0.058, -0.014] | -0.142 [-0.299, 0.028] | -0.105 [-0.254, 0.077] | -2.63 [-6.31, 1.93] | -0.33 [-0.79, 0.24] |
+
+## Experiment 3: champion mastery and win probability
+
+500 mirrored matches built from test games (same draft, so D = 0; same skill and form for the blue and red player of each role). Every red player has 33 games on their champion (the median of the test games); k blue players have x games, the other blue players 33. Interval: 200 bootstrap refits.
+
+P mastery bins, Y logistic: P(blue wins) in %
+
+| Blue players varied | x = 0 | x = 5 | x = 20 | x = 100 | x = 200 |
+|---|---|---|---|---|---|
+| 1 | 44.9 [44.2, 45.6] | 48.6 [48.0, 49.3] | 49.2 [48.7, 49.8] | 49.4 [48.6, 50.4] | 49.4 [48.6, 50.4] |
+| 2 | 40.7 [39.5, 41.7] | 48.0 [46.9, 49.1] | 49.2 [48.7, 49.8] | 49.5 [48.3, 51.1] | 49.5 [48.3, 51.1] |
+| 3 | 36.6 [35.1, 38.0] | 47.5 [45.8, 48.9] | 49.2 [48.7, 49.8] | 49.7 [47.8, 52.0] | 49.7 [47.8, 52.0] |
+| 4 | 32.7 [30.9, 34.4] | 46.9 [44.8, 48.7] | 49.2 [48.7, 49.8] | 49.8 [47.3, 52.9] | 49.8 [47.3, 52.9] |
+| 5 | 29.1 [27.0, 31.0] | 46.3 [43.8, 48.6] | 49.2 [48.7, 49.8] | 50.0 [46.9, 53.8] | 50.0 [46.9, 53.8] |
+
+Same curves with the red team varied instead: largest difference 1.61 points (the blue side term).
+
+P linear, Y logistic: P(blue wins) in %
+
+| Blue players varied | x = 0 | x = 5 | x = 20 | x = 100 | x = 200 |
+|---|---|---|---|---|---|
+| 1 | 45.8 [45.1, 46.5] | 47.5 [47.0, 48.1] | 48.8 [48.3, 49.3] | 50.3 [49.9, 50.9] | 51.0 [50.5, 51.6] |
+| 2 | 42.3 [41.4, 43.4] | 45.8 [45.2, 46.6] | 48.3 [47.8, 48.9] | 51.4 [50.9, 52.0] | 52.8 [52.2, 53.3] |
+| 3 | 39.0 [37.7, 40.2] | 44.1 [43.3, 45.1] | 47.8 [47.3, 48.4] | 52.5 [51.9, 53.0] | 54.5 [53.8, 55.2] |
+| 4 | 35.7 [34.2, 37.1] | 42.5 [41.5, 43.5] | 47.3 [46.8, 48.0] | 53.5 [52.9, 54.2] | 56.2 [55.5, 57.1] |
+| 5 | 32.6 [30.8, 34.3] | 40.8 [39.7, 41.9] | 46.9 [46.3, 47.5] | 54.6 [53.9, 55.3] | 58.0 [57.1, 59.0] |
+
+Same curves with the red team varied instead: largest difference 1.50 points (the blue side term).
+
