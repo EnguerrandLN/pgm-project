@@ -3,8 +3,9 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import spearmanr
 
+from .app_export import app_data, write_app_data
 from .data import Games, compute_history, own_result, time_split
-from .evaluate import auc, describe_games, metrics, paired_bootstrap, write_outputs
+from .evaluate import auc, confidence_table, describe_games, metrics, paired_bootstrap, write_outputs
 from .experiments import run_experiments, win_points
 from .form_checks import compare_form_variants, per_player_form
 from .form_hmm import CHANNELS, LEVELS, form_sequences, infer_form, learn_form, performance_score, placebo_sequences
@@ -49,8 +50,30 @@ def episodes(path: np.ndarray, order: np.ndarray, start: np.ndarray) -> dict:
             "mean_episode_length": float(seq.sum() / n) if n else 0.0}
 
 
+def selection_check(g: Games, nodes: dict, y, train, test) -> dict | None:
+    if g.synced_until is None or g.complete is None:
+        return None
+    controls = {"tracked": np.isfinite(g.synced_until[g.player]).astype(np.float64),
+                "complete": g.complete.astype(np.float64)}
+    n = nodes | controls
+    out = {}
+    for part, before in (("controls", ("D",)), ("S", ("D",)), ("M", ("D", "S")), ("Z", ("D", "S", "M"))):
+        row = {}
+        for label, extra in (("without", ()), ("with", tuple(controls))):
+            if part == "controls" and label == "with":
+                continue
+            base = before + extra
+            after = base + (tuple(controls) if part == "controls" else (part,))
+            p0 = MatchModel(inputs=base).fit(n, y, train).predict(n)
+            p1 = MatchModel(inputs=after).fit(n, y, train).predict(n)
+            row[f"{label}_controls"] = paired_bootstrap(y[test], p1[test], p0[test])
+        out[part] = row
+    return out
+
+
 def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, truth: SimTruth | None = None,
-                 db_info: dict | None = None, restarts: int = 5, n_boot: int = 200, log=print) -> dict:
+                 db_info: dict | None = None, restarts: int = 5, n_boot: int = 200, app_path: Path | None = None,
+                 champ_names: dict | None = None, log=print) -> dict:
     hist = compute_history(g)
     sp = time_split(g)
     fit, train, test = sp["warmup"] | sp["train"], sp["train"], sp["test"]
@@ -59,7 +82,7 @@ def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, tr
     log(f"{len(g)} games, {g.n_players} players, {g.n_champs} champions")
 
     log("D: draft score (log-linear model, cross-fitted)")
-    _, draft = cross_fitted_draft(g, fit)
+    draft_model, draft = cross_fitted_draft(g, fit)
 
     log("S: TrueSkill state space model, EM with the extended Kalman filter and the RTS smoother")
     skill_params, skill_em = learn_skill(g, n_fit)
@@ -72,8 +95,9 @@ def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, tr
     form = infer_form(seq, form_params, g.player.shape)
 
     log("M: mastery state space model, EM with the Kalman filter and the RTS smoother")
-    computed, mastery_info = computed_mastery(g, hist)
-    mastery_params, mastery_em = learn_mastery(g)
+    t_end = float(g.time[n_fit]) if n_fit < len(g) else None
+    computed, mastery_info = computed_mastery(g, hist, until=t_end)
+    mastery_params, mastery_em = learn_mastery(g, until=t_end)
     mastery = computed if mastery_params is None else infer_mastery(g, mastery_params)
 
     nodes = {"D": draft, "S": skill.m_pre, "Z": form["p_tilted_before"], "M": np.log1p(mastery),
@@ -115,6 +139,8 @@ def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, tr
                       for k, w in bins_weights.items() if k.startswith("M: ")}
     linear = models["D + S + M + Z"].weights()
 
+    selection = selection_check(g, nodes, y, train, test)
+
     lp_ok = np.isfinite(g.lp)
     skill_check = {"slots_with_lp": int(lp_ok.sum())}
     if lp_ok.sum() > 50:
@@ -144,7 +170,10 @@ def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, tr
         "test_metrics": {k: metrics(y[test], p[test]) for k, p in preds.items()},
         "gains": gains,
         "gains_vs_draft": gains_vs_draft,
+        "selection_check": selection,
         "tilt_by_losing_streak_test": tilt_by_streak(g, hist, shown, form["p_tilted_before"], test),
+        "confidence": {"full": confidence_table(y[test], preds[best][test]),
+                       "draft": confidence_table(y[test], preds["D only"][test])},
     }
     results["experiments"] = run_experiments(nodes, y, train, test, models, models[best].p_function, n_boot, log)
     log("Form HMM checks: variants of Delta, per-player parameters")
@@ -168,4 +197,7 @@ def run_pipeline(g: Games, out_dir: Path | None = None, placebo: bool = True, tr
     if out_dir is not None:
         write_outputs(Path(out_dir), results, preds, y, test, best, g, form, seq,
                       None if truth is None else truth.z)
+    if app_path is not None:
+        write_app_data(app_path, app_data(g, sp, hist, nodes, skill.v_pre, models, best, draft_model, results,
+                                          champ_names))
     return results

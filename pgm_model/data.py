@@ -109,6 +109,16 @@ def load_games(db_path, since_ms=None, until_ms=None, queue: int = 420) -> Games
     return g
 
 
+def champion_names(db_path) -> dict[int, str]:
+    uri = "file:" + quote(Path(db_path).resolve().as_posix(), safe="/:") + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        rows = conn.execute("SELECT champion_id, MAX(champion_name) FROM participants GROUP BY champion_id").fetchall()
+    finally:
+        conn.close()
+    return {int(cid): name for cid, name in rows}
+
+
 def db_summary(db_path) -> dict:
     uri = "file:" + quote(Path(db_path).resolve().as_posix(), safe="/:") + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True)

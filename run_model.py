@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from config import DB_PATH, RESULTS_DIR
-from pgm_model.data import db_summary, load_games
+from pgm_model.data import champion_names, db_summary, load_games
 from pgm_model.pipeline import run_pipeline
 from pgm_model.simulate import SimConfig, simulate
 
@@ -33,17 +33,19 @@ def main() -> None:
     parser.add_argument("--n-games", type=int, default=80000, help="Number of simulated games.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-placebo", action="store_true")
+    parser.add_argument("--app", metavar="PATH", help="Also write the data of the web demo (app/data.js).")
     args = parser.parse_args()
 
-    truth = db_info = None
+    truth = db_info = names = None
     if args.simulate:
         games, truth = simulate(SimConfig(n_games=args.n_games, seed=args.seed))
     else:
         games = load_games(args.db, to_ms(args.since), to_ms(args.until))
         db_info = db_summary(args.db)
+        names = champion_names(args.db)
     out = Path(args.out) if args.out else RESULTS_DIR / ("simulated" if args.simulate else "real")
     run_pipeline(games, out_dir=out, placebo=not args.no_placebo, truth=truth, db_info=db_info,
-                 restarts=args.restarts, n_boot=args.n_boot)
+                 restarts=args.restarts, n_boot=args.n_boot, app_path=args.app, champ_names=names)
     print(f"Results written to {out}")
 
 

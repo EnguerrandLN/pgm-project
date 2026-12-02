@@ -23,6 +23,7 @@ from pgm_model.data import (
     team_diff,
 )
 from pgm_model.experiments import bootstrap_accuracy, mirrored_matches, win_curves
+from pgm_model.evaluate import confidence_table
 from pgm_model.form_hmm import (
     HMMParams,
     Sequences,
@@ -398,3 +399,13 @@ def test_bootstrap_accuracy_is_paired_with_the_draft():
     assert rows[0]["accuracy"] == np.mean((p > 0.5) == (y > 0.5))
     assert rows[1]["gain_vs_draft"] == rows[1]["gain_low"] == rows[1]["gain_high"] == 0.0
     assert rows[2]["gain_low"] <= rows[2]["gain_vs_draft"] <= rows[2]["gain_high"]
+
+
+def test_confidence_table_covers_every_game_and_merges_the_rare_tail():
+    rng = np.random.default_rng(11)
+    p = rng.uniform(0.25, 0.75, 5000)
+    y = (rng.random(5000) < p).astype(float)
+    rows = confidence_table(y, p, min_games=150)
+    assert sum(r["games"] for r in rows) == 5000
+    assert rows[-1]["to"] is None and all(r["games"] >= 150 for r in rows[:-1])
+    assert all(r["low"] <= r["favourite_won"] <= r["high"] for r in rows)

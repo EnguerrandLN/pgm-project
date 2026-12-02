@@ -58,6 +58,35 @@ def calibration(y, p, n_bins: int = 10) -> list[dict[str, float]]:
     return out
 
 
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return float(centre - half), float(centre + half)
+
+
+def confidence_table(y, p, width: float = 0.01, min_games: int = 300) -> list[dict]:
+    y = np.asarray(y, dtype=np.float64)
+    p = np.asarray(p, dtype=np.float64)
+    fav = np.maximum(p, 1 - p)
+    right = (p > 0.5) == (y > 0.5)
+    rows, low = [], 0.5
+    while (fav >= low).any():
+        rest = fav >= low
+        last = (fav >= low + width).sum() < min_games
+        sel = rest if last else rest & (fav < low + width)
+        k, n = int(right[sel].sum()), int(sel.sum())
+        lo, hi = wilson(k, n)
+        rows.append({"from": low, "to": None if last else low + width, "games": n,
+                     "predicted": float(fav[sel].mean()), "favourite_won": k / n, "low": lo, "high": hi})
+        if last:
+            break
+        low = round(low + width, 6)
+    return rows
+
+
 def describe_games(g: Games, hist: History) -> dict:
     counts = np.bincount(g.player.ravel(), minlength=g.n_players)
     has_prev = hist.prev_res >= 0
@@ -183,6 +212,20 @@ def report_lines(results: dict) -> list[str]:
     lines += ["", "## Prediction of the test games", ""] + _metric_table(results["test_metrics"])
     lines += ["", "Log-loss gain (positive = better), paired bootstrap 95% interval:", ""] + _gain_table(results["gains"])
     lines += ["", "Gain over the draft alone:", ""] + _gain_table(results["gains_vs_draft"])
+    sc = results.get("selection_check")
+    if sc:
+        c = sc["controls"]["without_controls"]
+        lines += ["", "## Selection check", "",
+                  "The tracked players are those of the Master+ ladder at the end of the period, so they won more "
+                  "than the others. Two indicators absorb this selection: tracked (the player is in the ladder at a "
+                  "snapshot) and complete (their history is complete at that game). They are known only after the "
+                  "period, so they are not inputs of the graph; they only check how much of each gain is selection. "
+                  f"The two indicators alone add {c['gain']:.4f} [{c['low']:.4f}, {c['high']:.4f}] to the draft.", "",
+                  "| Part added | Gain without the indicators | Gain with the indicators |", "|---|---|---|"]
+        for part, label in (("S", "skill (to D)"), ("M", "mastery (to D + S)"), ("Z", "form (to D + S + M)")):
+            a, b = sc[part]["without_controls"], sc[part]["with_controls"]
+            lines.append(f"| {label} | {a['gain']:.4f} [{a['low']:.4f}, {a['high']:.4f}] | "
+                         f"{b['gain']:.4f} [{b['low']:.4f}, {b['high']:.4f}] |")
 
     rows = results["tilt_by_losing_streak_test"]
     lines += ["", "## Form and losing streaks (test games)", "",
@@ -190,6 +233,15 @@ def report_lines(results: dict) -> list[str]:
     for r in rows:
         lines.append(f"| {r['losses_in_a_row']} | {r['n']} | {r['observed_win_rate']:.3f} | {r['D + S + M']:.3f} | "
                      f"{r['D + S + M + Z']:.3f} | {r['p_tilted']:.3f} |")
+    if "confidence" in results:
+        lines += ["", "## Success rate by confidence (test games)", "",
+                  "Test games grouped by the probability given to the favourite; how often the favourite won.", "",
+                  "| Probability of the favourite | Games | Mean prediction | Favourite won | 95% interval |",
+                  "|---|---|---|---|---|"]
+        for r in results["confidence"]["full"]:
+            span = f"{100 * r['from']:.0f}% or more" if r["to"] is None else f"{100 * r['from']:.0f} to {100 * r['to']:.0f}%"
+            lines.append(f"| {span} | {r['games']} | {100 * r['predicted']:.1f}% | {100 * r['favourite_won']:.1f}% | "
+                         f"[{100 * r['low']:.1f}, {100 * r['high']:.1f}] |")
     if "simulation_truth" in results:
         lines += ["", "## Simulation: true values", ""]
         lines += [f"- {k.replace('_', ' ')}: {_fmt(v)}" for k, v in results["simulation_truth"].items()]
@@ -243,6 +295,49 @@ def plot_calibration(plt, out_dir: Path, preds: dict, y: np.ndarray, test: np.nd
     ax.set_title("Calibration on the test games", loc="left")
     ax.legend(loc="upper left")
     _save(fig, out_dir / "calibration.png")
+
+
+def plot_confidence(plt, out_dir: Path, results: dict) -> None:
+    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(8, 6.4), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]})
+    for key, label, color, marker in (("full", "full graph", BLUE, "o"), ("draft", "draft only", ORANGE, "s")):
+        rows = results["confidence"][key]
+        x = np.array([100 * r["predicted"] for r in rows])
+        v = np.array([100 * r["favourite_won"] for r in rows])
+        err = np.array([v - [100 * r["low"] for r in rows], [100 * r["high"] for r in rows] - v])
+        ax.errorbar(x, v, yerr=err, fmt=marker, color=color, capsize=2, elinewidth=1.2, markersize=5, label=label)
+        games = np.array([r["games"] for r in rows], dtype=np.float64)
+        share = 100 * games[::-1].cumsum()[::-1] / games.sum()
+        ax2.plot([100 * r["from"] for r in rows], share, marker=marker, color=color, markersize=4)
+    top = max(100 * r["high"] for k in ("full", "draft") for r in results["confidence"][k])
+    ax.plot([50, top], [50, top], color=INK2, linestyle="--", linewidth=1, label="as often as predicted")
+    ax.set_ylabel("Favourite won (%), 95% interval")
+    ax.set_title("Success rate by confidence (test games)", loc="left")
+    ax.legend(loc="upper left")
+    ax2.set_xlabel("Probability given to the favourite (%)")
+    ax2.set_ylabel("Games at least as\nconfident (%)")
+    ax2.set_ylim(0, 100)
+    _save(fig, out_dir / "confidence.png")
+
+
+def plot_selection(plt, out_dir: Path, results: dict) -> None:
+    sc = results["selection_check"]
+    parts = (("S", "skill, added to D"), ("M", "mastery, added to D + S"), ("Z", "form, added to D + S + M"))
+    fig, ax = plt.subplots(figsize=(8, 3.6))
+    yk = np.arange(len(parts))[::-1]
+    for off, key, label, color, marker in ((0.13, "without_controls", "as in the model", ORANGE, "s"),
+                                           (-0.13, "with_controls", "with the selection indicators", BLUE, "o")):
+        for yy, (part, _) in zip(yk, parts):
+            r = sc[part][key]
+            ax.errorbar(1000 * r["gain"], yy + off, xerr=[[1000 * (r["gain"] - r["low"])], [1000 * (r["high"] - r["gain"])]],
+                        fmt=marker, color=color, capsize=3, elinewidth=1.5, markersize=7,
+                        label=label if part == "S" else None)
+    ax.axvline(0, color=INK2, linewidth=0.8)
+    ax.set_yticks(yk, [label for _, label in parts])
+    ax.set_xlabel("Test log-loss gain (1e-3, positive = better), 95% interval")
+    ax.set_title("How much of each gain is the selection of the tracked players", loc="left")
+    ax.grid(axis="y", visible=False)
+    ax.legend(loc="lower right")
+    _save(fig, out_dir / "selection_check.png")
 
 
 def plot_em(plt, out_dir: Path, results: dict) -> None:
@@ -363,6 +458,10 @@ def _plots(out_dir: Path, results: dict, preds: dict, y: np.ndarray, test: np.nd
     import matplotlib.pyplot as plt
     _style(plt)
     plot_calibration(plt, out_dir, preds, y, test, best)
+    if "confidence" in results:
+        plot_confidence(plt, out_dir, results)
+    if results.get("selection_check"):
+        plot_selection(plt, out_dir, results)
     plot_em(plt, out_dir, results)
     plot_gains(plt, out_dir, results)
     plot_streak(plt, out_dir, results)

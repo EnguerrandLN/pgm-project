@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Match Predictor</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7;
+  --surface: #fcfcfb;
+  --surface-2: #f3f2ee;
+  --ink: #0b0b0b;
+  --ink-2: #52514e;
+  --muted: #898781;
+  --grid: #e1e0d9;
+  --axis: #c3c2b7;
+  --border: rgba(11, 11, 11, 0.10);
+  --blue: #2a78d6;
+  --blue-soft: rgba(42, 120, 214, 0.12);
+  --red: #e34948;
+  --red-soft: rgba(227, 73, 72, 0.12);
+  --neutral: #f0efec;
+  --good: #006300;
+  --warn: #b26b00;
+  --shadow: 0 1px 2px rgba(11, 11, 11, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface: #1a1a19;
+    --surface-2: #232321;
+    --ink: #f0efec;
+    --ink-2: #c3c2b7;
+    --muted: #898781;
+    --grid: #2c2c2a;
+    --axis: #383835;
+    --border: rgba(255, 255, 255, 0.10);
+    --blue: #3987e5;
+    --blue-soft: rgba(57, 135, 229, 0.18);
+    --red: #e66767;
+    --red-soft: rgba(230, 103, 103, 0.18);
+    --neutral: #383835;
+    --good: #0ca30c;
+    --warn: #fab219;
+    --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d;
+  --surface: #1a1a19;
+  --surface-2: #232321;
+  --ink: #f0efec;
+  --ink-2: #c3c2b7;
+  --muted: #898781;
+  --grid: #2c2c2a;
+  --axis: #383835;
+  --border: rgba(255, 255, 255, 0.10);
+  --blue: #3987e5;
+  --blue-soft: rgba(57, 135, 229, 0.18);
+  --red: #e66767;
+  --red-soft: rgba(230, 103, 103, 0.18);
+  --neutral: #383835;
+  --good: #0ca30c;
+  --warn: #fab219;
+  --shadow: none;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+button, input, select { font: inherit; color: inherit; }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 20px 16px 40px; }
+header.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.sub { margin: 0; color: var(--ink-2); max-width: 720px; }
+.btn {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 12px; cursor: pointer; box-shadow: var(--shadow); white-space: nowrap;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.btn.small { padding: 3px 9px; font-size: 12px; }
+.toolbar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 18px 0 14px;
+  padding: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+}
+.toolbar select { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+.toolbar .counter { color: var(--ink-2); min-width: 150px; text-align: center; font-variant-numeric: tabular-nums; }
+.toolbar .spacer { flex: 1; }
+.badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--surface-2); color: var(--ink-2); }
+.badge.edit { background: var(--blue-soft); color: var(--ink); }
+.board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.team h2 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+.team h2 .dot { width: 10px; height: 10px; border-radius: 50%; }
+.team.blue h2 .dot { background: var(--blue); }
+.team.red h2 .dot { background: var(--red); }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+  margin-bottom: 8px; box-shadow: var(--shadow);
+}
+.team.blue .card { border-left: 3px solid var(--blue); }
+.team.red .card { border-left: 3px solid var(--red); }
+.card.changed { outline: 1px dashed var(--muted); outline-offset: -4px; }
+.head { display: flex; gap: 10px; align-items: center; }
+.portrait {
+  width: 46px; height: 46px; border-radius: 10px; flex: none; overflow: hidden; background: var(--surface-2);
+  display: grid; place-items: center; font-weight: 600; color: var(--ink-2);
+}
+.portrait img { width: 100%; height: 100%; display: block; }
+.who { flex: 1; min-width: 0; }
+.who .champ { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who .role { font-size: 11px; color: var(--muted); letter-spacing: 0.06em; }
+.impact { text-align: right; font-variant-numeric: tabular-nums; }
+.impact .v { font-weight: 600; font-size: 15px; }
+.impact .l { font-size: 11px; color: var(--muted); }
+.facts { display: grid; grid-template-columns: 62px 1fr; gap: 3px 8px; margin-top: 8px; font-size: 12.5px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; color: var(--ink-2); }
+.meter { position: relative; height: 6px; border-radius: 3px; background: var(--grid); margin: 5px 0 2px; }
+.meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
+.meter .band { position: absolute; top: -2px; bottom: -2px; border-radius: 3px; background: var(--surface-2); outline: 1px solid var(--axis); }
+.meter .mark { position: absolute; top: -3px; width: 2px; height: 12px; background: var(--ink); border-radius: 1px; }
+.warn { color: var(--warn); font-weight: 600; }
+.editor { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; gap: 8px; font-size: 12.5px; }
+.editor label { display: grid; grid-template-columns: 96px 1fr 52px; align-items: center; gap: 8px; color: var(--ink-2); }
+.editor input[type=text] { grid-column: 2 / 4; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
+.editor input[type=range] { width: 100%; accent-color: var(--blue); }
+.editor .val { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 14px; box-shadow: var(--shadow); }
+.panel h3 { font-size: 13px; margin: 0 0 2px; }
+.panel .hint { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.hero { text-align: center; padding: 18px 14px 16px; }
+.hero .probs { display: flex; justify-content: space-between; align-items: baseline; }
+.hero .side { text-align: left; }
+.hero .side.r { text-align: right; }
+.hero .side .n { font-size: 44px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.hero .side .t { font-size: 12px; color: var(--ink-2); margin-top: 4px; }
+.hero .side.b .n { color: var(--blue); }
+.hero .side.r .n { color: var(--red); }
+.split { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 14px 0 10px; gap: 2px; background: var(--surface); }
+.split .b { background: var(--blue); }
+.split .r { background: var(--red); }
+.verdict { font-size: 13px; color: var(--ink-2); }
+.verdict strong { color: var(--ink); }
+.ok { color: var(--good); font-weight: 600; }
+.ko { color: var(--warn); font-weight: 600; }
+.rows { display: grid; gap: 7px; }
+.row { display: grid; grid-template-columns: 112px 1fr 88px; align-items: center; gap: 10px; font-size: 12.5px; }
+.row .name { color: var(--ink-2); }
+.row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.track { position: relative; height: 18px; }
+.track .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--axis); }
+.track .bar { position: absolute; top: 3px; height: 12px; border-radius: 3px; }
+.track .bar.b { background: var(--blue); }
+.track .bar.r { background: var(--red); }
+.track .dot { position: absolute; top: 3px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; border: 2px solid var(--surface); }
+.track .line { position: absolute; top: 8px; height: 2px; background: var(--grid); }
+.legend { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 6px; }
+.drafts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12.5px; }
+.drafts li { display: flex; justify-content: space-between; gap: 10px; color: var(--ink-2); }
+.drafts li span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.about { margin-top: 6px; }
+.about table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.about th, .about td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+.about td.n, .about th.n { text-align: right; font-variant-numeric: tabular-nums; }
+.about p { color: var(--ink-2); font-size: 13px; }
+footer { margin-top: 18px; font-size: 11.5px; color: var(--muted); }
+.tip {
+  position: fixed; pointer-events: none; z-index: 10; max-width: 260px; font-size: 12px; padding: 6px 9px;
+  background: var(--ink); color: var(--page); border-radius: 6px; opacity: 0; transition: opacity 0.1s;
+}
+@media (max-width: 1000px) {
+  .board { grid-template-columns: 1fr; }
+  .center { order: -1; }
+}
+@media (max-width: 520px) {
+  header.top { flex-direction: column; }
+  .hero .side .n { font-size: 34px; }
+  .row { grid-template-columns: 84px 1fr 70px; }
+  .toolbar .counter { min-width: 0; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Who wins this draft?</h1>
+      <p class="sub">Pick a ranked game the model never saw, look at the draft and the players, and see how
+        each box of our graphical model (draft, skill, champion mastery, form) moves the prediction.
+        Change a champion, a player's experience or their form to see what would happen.</p>
+    </div>
+    <button class="btn" id="theme" type="button">Dark mode</button>
+  </header>
+
+  <nav class="toolbar" aria-label="Match selection">
+    <label for="filter" class="badge">Show</label>
+    <select id="filter">
+      <option value="all">all test games</option>
+      <option value="right">games the model got right</option>
+      <option value="wrong">games the model got wrong</option>
+      <option value="confident">confident predictions (60% or more)</option>
+      <option value="first">with a first game on a champion</option>
+    </select>
+    <button class="btn" id="prev" type="button" aria-label="Previous game">Previous</button>
+    <span class="counter" id="counter"></span>
+    <button class="btn" id="next" type="button" aria-label="Next game">Next</button>
+    <button class="btn" id="random" type="button">Random game</button>
+    <span class="spacer"></span>
+    <button class="btn" id="average" type="button" title="Give every player the median skill, form and experience, to see the draft alone">Average players</button>
+    <button class="btn" id="reset" type="button">Undo changes</button>
+  </nav>
+
+  <main class="board">
+    <section class="team blue" aria-label="Blue side"><h2><span class="dot"></span>Blue side</h2><div id="blue"></div></section>
+    <section class="center">
+      <div class="panel hero" id="hero"></div>
+      <div class="panel">
+        <h3>The graph, box by box</h3>
+        <p class="hint">P(blue wins) given by the network with the draft only, then with each box added. Each network was trained separately.</p>
+        <div class="rows" id="steps"></div>
+        <div class="legend"><span>Blue 75%</span><span>50%</span><span>Red 75%</span></div>
+      </div>
+      <div class="panel">
+        <h3>What tips the balance</h3>
+        <p class="hint">Terms of the full network, each in win probability points if it were alone.</p>
+        <div class="rows" id="parts"></div>
+      </div>
+      <div class="panel">
+        <h3>Draft details</h3>
+        <p class="hint">Champion strength at its role and lane matchups learned by the draft model.</p>
+        <ul class="drafts" id="draft"></ul>
+      </div>
+    </section>
+    <section class="team red" aria-label="Red side"><h2><span class="dot"></span>Red side</h2><div id="red"></div></section>
+  </main>
+
+  <section class="panel about">
+    <h3>About the model</h3>
+    <p id="about-text"></p>
+    <table id="networks"></table>
+    <p>Skill is the hidden state of the TrueSkill chain before the game, shown as a percentile of the
+      players of the test games. Form is P(tilted) given by the forward algorithm of the form HMM, with the
+      range seen in the data. Mastery is the number of games the player had played on the champion, inferred
+      by the mastery state space model from the mastery points. Player impact is the player function P(i,n)
+      of the full network compared with a player of median skill, form and experience.</p>
+  </section>
+  <footer>Team 03, Probabilistic Graphical Models, Seoul National University, Fall 2026. Data from the
+    Riot Games API; champion images from Riot's Data Dragon. This project is not endorsed by Riot Games.</footer>
+</div>
+<div class="tip" id="tip" role="tooltip"></div>
+<datalist id="champ-list"></datalist>
+<script src="data.js"></script>
+<script>
+"use strict";
+const DATA = window.PGM_DATA;
+const ROLE_NAMES = ["Top", "Jungle", "Mid", "Bot", "Support"];
+const F = Object.fromEntries(DATA.slot_fields.map((k, i) => [k, i]));
+const N_CHAMPS = DATA.champions.names.length;
+const NETS = DATA.networks;
+const FULL = NETS[NETS.length - 1];
+const EDGES = DATA.mastery_bins.edges;
+const BIN_LABELS = DATA.mastery_bins.labels;
+const SKILL_Q = DATA.population.skill_quantiles;
+const TILT_Q = DATA.population.tilt_quantiles;
+const MATCHUPS = new Map();
+DATA.draft.matchups.forEach(([lane, lo, hi], i) => MATCHUPS.set((lane * N_CHAMPS + lo) * N_CHAMPS + hi, DATA.draft.matchup_w[i]));
+
+const sigmoid = x => 1 / (1 + Math.exp(-x));
+const points = x => 100 * (sigmoid(x) - 0.5);
+const binOf = m => EDGES.filter(e => m >= e).length;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtPts = x => (x >= 0 ? "+" : "-") + Math.abs(x).toFixed(1);
+
+let ddVersion = "16.23.1";
+let champMeta = {};
+
+function champName(c) {
+  const meta = champMeta[DATA.champions.ids[c]];
+  return meta ? meta.name : DATA.champions.names[c];
+}
+function champImage(c) {
+  const meta = champMeta[DATA.champions.ids[c]];
+  const id = meta ? meta.id : DATA.champions.names[c].replace("FiddleSticks", "Fiddlesticks");
+  return `https://ddragon.leagueoflegends.com/cdn/${ddVersion}/img/champion/${id}.png`;
+}
+
+function percentile(s) {
+  if (s <= SKILL_Q[0]) return 0;
+  for (let i = 1; i < SKILL_Q.length; i++) {
+    if (s <= SKILL_Q[i]) return i - 1 + (s - SKILL_Q[i - 1]) / Math.max(SKILL_Q[i] - SKILL_Q[i - 1], 1e-9);
+  }
+  return 100;
+}
+function skillAt(pct) {
+  const i = Math.min(Math.floor(pct), 99);
+  return SKILL_Q[i] + (pct - i) * (SKILL_Q[i + 1] - SKILL_Q[i]);
+}
+
+function toPlayer(slot) {
+  const p = {};
+  for (const k of DATA.slot_fields) p[k] = slot[F[k]];
+  return p;
+}
+const AVERAGE = { S: skillAt(50), Z: TILT_Q[1], M: DATA.population.mastery_median };
+
+function draftTerms(champs) {
+  const terms = [];
+  let d = DATA.draft.bias;
+  for (let r = 0; r < 5; r++) {
+    const a = champs[r], b = champs[r + 5];
+    const strength = DATA.draft.theta[a][r] - DATA.draft.theta[b][r];
+    let matchup = 0;
+    if (a !== b) {
+      const key = (r * N_CHAMPS + Math.min(a, b)) * N_CHAMPS + Math.max(a, b);
+      matchup = (a < b ? 1 : -1) * (MATCHUPS.get(key) || 0);
+    }
+    terms.push({ role: r, strength, matchup });
+    d += strength + matchup;
+  }
+  return { d, terms };
+}
+
+function feature(name, p) {
+  if (name === "S") return p.S;
+  if (name === "Z") return p.Z;
+  if (name === "M") return Math.log1p(p.M);
+  if (name.startsWith("M: ")) return BIN_LABELS.indexOf(name.slice(3)) === binOf(p.M) ? 1 : 0;
+  return 0;
+}
+const PART_OF = name => name === "D" ? "draft" : name === "S" ? "skill" : name === "Z" ? "form" : name.startsWith("M") ? "mastery" : "side";
+
+function evaluate(net, players, d) {
+  const parts = { draft: 0, skill: 0, mastery: 0, form: 0, side: 0 };
+  const perPlayer = players.map(() => 0);
+  for (const [name, w] of Object.entries(net.weights)) {
+    if (name === "D") parts.draft += w * d;
+    else if (name === "blue side") parts.side += w;
+    else players.forEach((p, s) => {
+      const v = w * feature(name, p);
+      perPlayer[s] += v;
+      parts[PART_OF(name)] += s < 5 ? v : -v;
+    });
+  }
+  const logit = Object.values(parts).reduce((a, b) => a + b, 0);
+  return { p: sigmoid(logit), parts, perPlayer };
+}
+function playerFunction(net, p) {
+  let v = 0;
+  for (const [name, w] of Object.entries(net.weights)) if (name !== "D" && name !== "blue side") v += w * feature(name, p);
+  return v;
+}
+const AVERAGE_P = playerFunction(FULL, AVERAGE);
+
+const MATCHES = DATA.matches.map((m, i) => {
+  const players = m.slots.map(toPlayer);
+  const p = evaluate(FULL, players, draftTerms(players.map(q => q.champ)).d).p;
+  return { i, y: m.y, p, first: players.some(q => q.M < 1) };
+});
+const MISMATCH = MATCHES.filter(m => DATA.matches[m.i].p !== undefined && Math.abs(m.p - DATA.matches[m.i].p) > 0.002).length;
+if (MISMATCH) console.warn(`${MISMATCH} games where the browser and Python predictions differ`);
+const FILTERS = {
+  all: () => true,
+  right: m => (m.p > 0.5) === (m.y === 1),
+  wrong: m => (m.p > 0.5) !== (m.y === 1),
+  confident: m => Math.max(m.p, 1 - m.p) >= 0.6,
+  first: m => m.first,
+};
+
+const state = { list: MATCHES, pos: 0, match: null, players: [], original: [], open: -1 };
+
+function load(pos) {
+  state.pos = (pos + state.list.length) % state.list.length;
+  state.match = state.list[state.pos];
+  state.original = DATA.matches[state.match.i].slots.map(toPlayer);
+  state.players = state.original.map(p => ({ ...p }));
+  state.open = -1;
+  history.replaceState(null, "", "#game=" + state.match.i);
+  render();
+}
+
+function similarGames(p) {
+  const fav = Math.max(p, 1 - p);
+  if (DATA.confidence) {
+    const r = DATA.confidence.find(c => fav >= c.from && (c.to === null || fav < c.to)) || DATA.confidence[0];
+    return { lo: r.from, hi: r.to === null ? 1 : r.to, n: r.games, rate: r.favourite_won, all: true };
+  }
+  const lo = Math.min(Math.floor(fav * 20) / 20, 0.7);
+  const sim = MATCHES.filter(m => Math.max(m.p, 1 - m.p) >= lo && (lo >= 0.7 || Math.max(m.p, 1 - m.p) < lo + 0.05));
+  const won = sim.filter(m => (m.p > 0.5) === (m.y === 1)).length;
+  return { lo, hi: lo >= 0.7 ? 1 : lo + 0.05, n: sim.length, rate: sim.length ? won / sim.length : NaN };
+}
+
+function isChanged(s) {
+  const a = state.players[s], b = state.original[s];
+  return a.champ !== b.champ || a.S !== b.S || a.Z !== b.Z || a.M !== b.M;
+}
+
+function formText(p) {
+  if (p.prev < 0) return "no earlier game in the data";
+  if (p.gap < 0 || p.gap > 2) return `new session (${p.gap < 0 ? "first game" : Math.round(p.gap) + " h since the last game"})`;
+  const ago = Math.max(1, Math.round(p.gap * 60));
+  if (p.prev === 1) return `won the previous game, ${ago} min before`;
+  return p.streak >= 2 ? `${p.streak} losses in a row, last one ${ago} min before` : `lost the previous game, ${ago} min before`;
+}
+
+function cardHtml(s) {
+  const p = state.players[s];
+  const pct = percentile(p.S);
+  const top = pct >= 50 ? `top ${Math.max(1, Math.round(100 - pct))}%` : `bottom ${Math.max(1, Math.round(pct))}%`;
+  const games = Math.round(p.M);
+  const first = p.M < 1;
+  const forTeam = points(state.result.perPlayer[s] - AVERAGE_P);
+  const lo = TILT_Q[0] * 100, hi = TILT_Q[2] * 100;
+  const zTxt = (p.Z * 100).toFixed(0) + "%";
+  const editor = state.open === s ? editorHtml(s) : "";
+  return `<article class="card ${isChanged(s) ? "changed" : ""}" data-slot="${s}">
+    <div class="head">
+      <div class="portrait"><img alt="" data-i="${esc(champName(p.champ).slice(0, 2))}" src="${champImage(p.champ)}" onerror="this.replaceWith(this.dataset.i)"></div>
+      <div class="who"><div class="role">${ROLE_NAMES[s % 5].toUpperCase()}${isChanged(s) ? ' <span class="badge edit">changed</span>' : ""}</div>
+        <div class="champ">${esc(champName(p.champ))}</div></div>
+      <div class="impact" data-tip="Player function P(i,n) of the full network compared with a median player, in win probability points for their team">
+        <div class="v" style="color:var(--${forTeam >= 0 ? (s < 5 ? "blue" : "red") : "ink-2"})">${fmtPts(forTeam)}</div><div class="l">impact, pts</div></div>
+    </div>
+    <dl class="facts">
+      <dt>Skill</dt><dd><div class="meter" data-tip="Skill before the game: ${p.S.toFixed(3)} +/- ${p.S_sd.toFixed(3)} (TrueSkill chain), from ${p.games} earlier games in the data">
+        <div class="fill" style="width:${pct.toFixed(1)}%"></div></div>${top} of the players${p.games < 5 ? ' <span class="badge">few games seen</span>' : ""}</dd>
+      <dt>Mastery</dt><dd>${first ? '<span class="warn">first game on this champion</span>' : `${games} game${games === 1 ? "" : "s"} on ${esc(champName(p.champ))}`}
+        <span class="badge">${BIN_LABELS[binOf(p.M)]}</span></dd>
+      <dt>Form</dt><dd><div class="meter" data-tip="P(tilted) before the game (forward algorithm). Shaded: the 5th to 95th percentile of the data">
+        <div class="band" style="left:${lo}%;width:${hi - lo}%"></div><div class="mark" style="left:calc(${(p.Z * 100).toFixed(1)}% - 1px)"></div></div>
+        P(tilted) ${zTxt}, ${formText(p)}</dd>
+    </dl>
+    <div style="margin-top:8px;display:flex;justify-content:flex-end">
+      <button class="btn small" type="button" data-edit="${s}">${state.open === s ? "Close" : "What if..."}</button></div>
+    ${editor}
+  </article>`;
+}
+
+const toSlider = g => Math.round(Math.log10(g + 1) / 3 * 1000);
+const fromSlider = v => Math.max(0, Math.round(Math.pow(10, v / 1000 * 3) - 1));
+
+function editorHtml(s) {
+  const p = state.players[s];
+  return `<div class="editor">
+    <label>Champion <input type="text" list="champ-list" data-field="champ" value="${esc(champName(p.champ))}" aria-label="Champion"></label>
+    <label>Games on it <input type="range" min="0" max="1000" value="${toSlider(p.M)}" data-field="M" aria-label="Games on the champion"><span class="val">${Math.round(p.M)}</span></label>
+    <label>Skill <input type="range" min="1" max="99" value="${Math.round(Math.min(99, Math.max(1, percentile(p.S))))}" data-field="S" aria-label="Skill percentile"><span class="val">${Math.round(percentile(p.S))}th</span></label>
+    <label>P(tilted) <input type="range" min="0" max="100" value="${Math.round(p.Z * 100)}" data-field="Z" aria-label="Probability of being tilted"><span class="val">${Math.round(p.Z * 100)}%</span></label>
+    ${p.Z < TILT_Q[0] - 0.02 || p.Z > TILT_Q[2] + 0.02 ? '<div class="hint warn">Outside the range of P(tilted) seen in the data: the model extrapolates.</div>' : ""}
+  </div>`;
+}
+
+function trackRow(name, pBlue, tipText) {
+  const x = Math.min(100, Math.max(0, 50 - (pBlue - 0.5) * 200));
+  const color = pBlue >= 0.5 ? "var(--blue)" : "var(--red)";
+  const left = Math.min(x, 50), width = Math.abs(x - 50);
+  return `<div class="row" data-tip="${esc(tipText)}"><span class="name">${esc(name)}</span>
+    <div class="track"><div class="mid"></div><div class="line" style="left:${left}%;width:${width}%;background:${color};opacity:.35"></div>
+      <div class="dot" style="left:${x}%;background:${color}"></div></div>
+    <span class="num">${pBlue >= 0.5 ? "Blue " + (pBlue * 100).toFixed(1) : "Red " + ((1 - pBlue) * 100).toFixed(1)}%</span></div>`;
+}
+
+function partRow(name, logit, tipText, scale) {
+  const v = points(logit);
+  const w = Math.min(Math.abs(v) / scale * 50, 50);
+  const blue = v >= 0;
+  return `<div class="row" data-tip="${esc(tipText)}"><span class="name">${esc(name)}</span>
+    <div class="track"><div class="mid"></div><div class="bar ${blue ? "b" : "r"}" style="${blue ? `right:50%` : `left:50%`};width:${w}%"></div></div>
+    <span class="num">${Math.abs(v) < 0.05 ? "0.0" : fmtPts(Math.abs(v)).replace("+", "") + (blue ? " Blue" : " Red")}</span></div>`;
+}
+
+function render() {
+  const players = state.players;
+  const { d, terms } = draftTerms(players.map(p => p.champ));
+  state.result = evaluate(FULL, players, d);
+  const pBlue = state.result.p;
+
+  document.getElementById("blue").innerHTML = [0, 1, 2, 3, 4].map(cardHtml).join("");
+  document.getElementById("red").innerHTML = [5, 6, 7, 8, 9].map(cardHtml).join("");
+
+  const changed = players.some((_, s) => isChanged(s));
+  const won = state.match.y === 1 ? "Blue" : "Red";
+  const right = (pBlue > 0.5) === (state.match.y === 1);
+  document.getElementById("hero").innerHTML = `
+    <div class="probs"><div class="side b"><div class="n">${(pBlue * 100).toFixed(0)}%</div><div class="t">Blue wins</div></div>
+      <div class="side r"><div class="n">${((1 - pBlue) * 100).toFixed(0)}%</div><div class="t">Red wins</div></div></div>
+    <div class="split" role="img" aria-label="Blue ${(pBlue * 100).toFixed(0)} percent, red ${((1 - pBlue) * 100).toFixed(0)} percent">
+      <div class="b" style="width:${pBlue * 100}%"></div><div class="r" style="flex:1"></div></div>
+    <div class="verdict">${changed
+      ? `<span class="badge edit">what if</span> prediction for your changed game; the real game was won by <strong>${won}</strong>`
+      : `The real game was won by <strong>${won}</strong>: the model was <span class="${right ? "ok" : "ko"}">${right ? "right" : "wrong"}</span>`}</div>
+    ${(() => {
+      const g = similarGames(pBlue);
+      if (!g.n) return "";
+      const range = g.hi >= 1 ? `${Math.round(g.lo * 100)}% or more` : `${Math.round(g.lo * 100)} to ${Math.round(g.hi * 100)}%`;
+      return `<div class="verdict" style="margin-top:6px;font-size:12px" data-tip="Calibration: a well calibrated model is right about as often as it says">
+        In the ${g.n.toLocaleString("en")} test games${g.all ? "" : " here"} where the favourite got ${range}, the favourite won ${Math.round(g.rate * 100)}% of them.</div>`;
+    })()}`;
+
+  document.getElementById("steps").innerHTML = NETS.map(net => {
+    const r = evaluate(net, players, d);
+    return trackRow(net.label, r.p, `${net.label}: network with the parents ${net.inputs.join(", ")}; test accuracy ${(net.test_accuracy * 100).toFixed(1)}%`);
+  }).join("");
+
+  const P = state.result.parts;
+  const scale = Math.max(5, ...Object.values(P).map(v => Math.abs(points(v)))) * 1.1;
+  document.getElementById("parts").innerHTML = [
+    ["Draft", P.draft, "w_D x D(n): champions at their roles and lane matchups"],
+    ["Skill", P.skill, "sum over Blue minus sum over Red of w_S x S(i,n)"],
+    ["Mastery", P.mastery, "sum over Blue minus sum over Red of the mastery weights"],
+    ["Form", P.form, "sum over Blue minus sum over Red of w_Z x P(tilted)"],
+    ["Blue side", P.side, "constant of the network"],
+  ].map(([n, v, t]) => partRow(n, v, t, scale)).join("");
+
+  const wD = FULL.weights.D || 0;
+  const items = [];
+  terms.forEach(t => {
+    const b = champName(players[t.role].champ), r = champName(players[t.role + 5].champ);
+    items.push({ v: points(wD * t.strength), text: `${ROLE_NAMES[t.role]}: ${b} vs ${r}, strength at the role` });
+    if (Math.abs(t.matchup) > 1e-6) items.push({ v: points(wD * t.matchup), text: `${ROLE_NAMES[t.role]}: ${b} vs ${r}, this matchup` });
+  });
+  items.sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
+  document.getElementById("draft").innerHTML = items.slice(0, 6).map(it =>
+    `<li><span>${esc(it.text)}</span><span style="color:var(--${it.v >= 0 ? "blue" : "red"})">${fmtPts(Math.abs(it.v)).replace("+", "")} ${it.v >= 0 ? "Blue" : "Red"}</span></li>`).join("")
+    || "<li>No draft term.</li>";
+
+  document.getElementById("counter").textContent = `Game ${state.pos + 1} of ${state.list.length}`;
+}
+
+function updateField(s, field, input) {
+  const p = state.players[s];
+  if (field === "champ") {
+    const name = input.value.trim().toLowerCase();
+    const c = [...Array(N_CHAMPS).keys()].find(k => champName(k).toLowerCase() === name || DATA.champions.names[k].toLowerCase() === name);
+    if (c === undefined || c === p.champ) return;
+    p.champ = c;
+    p.M = c === state.original[s].champ ? state.original[s].M : 0;
+  } else if (field === "M") p.M = fromSlider(+input.value);
+  else if (field === "S") p.S = skillAt(+input.value);
+  else if (field === "Z") p.Z = +input.value / 100;
+  render();
+  const again = document.querySelector(`[data-slot="${s}"] [data-field="${field}"]`);
+  if (again && field !== "champ") again.focus();
+}
+
+document.querySelector(".board").addEventListener("click", e => {
+  const b = e.target.closest("[data-edit]");
+  if (!b) return;
+  const s = +b.dataset.edit;
+  state.open = state.open === s ? -1 : s;
+  render();
+});
+document.querySelector(".board").addEventListener("input", e => {
+  const f = e.target.dataset.field;
+  if (f && f !== "champ") updateField(+e.target.closest("[data-slot]").dataset.slot, f, e.target);
+});
+document.querySelector(".board").addEventListener("change", e => {
+  if (e.target.dataset.field === "champ") updateField(+e.target.closest("[data-slot]").dataset.slot, "champ", e.target);
+});
+document.getElementById("prev").onclick = () => load(state.pos - 1);
+document.getElementById("next").onclick = () => load(state.pos + 1);
+document.getElementById("random").onclick = () => load(Math.floor(Math.random() * state.list.length));
+document.getElementById("reset").onclick = () => load(state.pos);
+document.getElementById("average").onclick = () => {
+  state.players.forEach(p => Object.assign(p, AVERAGE));
+  render();
+};
+document.getElementById("filter").onchange = e => {
+  const list = MATCHES.filter(FILTERS[e.target.value]);
+  state.list = list.length ? list : MATCHES;
+  load(0);
+};
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, select")) return;
+  if (e.key === "ArrowRight") load(state.pos + 1);
+  if (e.key === "ArrowLeft") load(state.pos - 1);
+});
+
+const tip = document.getElementById("tip");
+document.addEventListener("mousemove", e => {
+  const t = e.target.closest("[data-tip]");
+  if (!t) { tip.style.opacity = 0; return; }
+  tip.textContent = t.dataset.tip;
+  tip.style.opacity = 1;
+  const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px";
+  tip.style.top = (e.clientY + 16) + "px";
+});
+
+const themeBtn = document.getElementById("theme");
+function isDark() {
+  const t = document.documentElement.dataset.theme;
+  return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+}
+function paintThemeButton() { themeBtn.textContent = isDark() ? "Light mode" : "Dark mode"; }
+themeBtn.onclick = () => {
+  document.documentElement.dataset.theme = isDark() ? "light" : "dark";
+  try { localStorage.setItem("pgm-theme", document.documentElement.dataset.theme); } catch (err) {}
+  paintThemeButton();
+};
+try { const saved = localStorage.getItem("pgm-theme"); if (saved) document.documentElement.dataset.theme = saved; } catch (err) {}
+paintThemeButton();
+
+function fillAbout() {
+  const s = DATA.summary;
+  document.getElementById("about-text").textContent =
+    `The networks were learned on ${(s.games - s.test_games).toLocaleString("en")} ranked games of the EUW Master+ ladder and are shown here on `
+    + `${DATA.matches.length} random games of the test period (the last ${s.test_games.toLocaleString("en")} games in time), which the model never saw.`;
+  document.getElementById("networks").innerHTML = "<tr><th>Network</th><th>Parents of Y</th><th class=n>Test accuracy</th><th class=n>AUC</th></tr>"
+    + NETS.map(n => `<tr><td>${esc(n.label)}</td><td>${esc(n.inputs.join(", "))}</td><td class=n>${(n.test_accuracy * 100).toFixed(1)}%</td><td class=n>${n.test_auc.toFixed(3)}</td></tr>`).join("");
+}
+
+function fillChampionList() {
+  const order = [...Array(N_CHAMPS).keys()].sort((a, b) => champName(a).localeCompare(champName(b)));
+  document.getElementById("champ-list").innerHTML = order.map(c => `<option value="${esc(champName(c))}">`).join("");
+}
+
+async function loadDataDragon() {
+  try {
+    const versions = await (await fetch("https://ddragon.leagueoflegends.com/api/versions.json")).json();
+    ddVersion = versions[0];
+    const champs = await (await fetch(`https://ddragon.leagueoflegends.com/cdn/${ddVersion}/data/en_US/champion.json`)).json();
+    for (const c of Object.values(champs.data)) champMeta[+c.key] = { id: c.id, name: c.name };
+    fillChampionList();
+    render();
+  } catch (err) {}
+}
+
+fillAbout();
+fillChampionList();
+const start = MATCHES.findIndex(m => "#game=" + m.i === location.hash);
+load(start >= 0 ? start : 0);
+loadDataDragon();
+</script>
+</body>
+</html>

@@ -1,3 +1,4 @@
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,8 +20,14 @@ class MasteryStates:
     chains: Chains
 
 
-def computed_mastery(g: Games, hist: History) -> tuple[np.ndarray, dict]:
-    info = calibrate_points_per_game(g)
+def snapshots_before(g: Games, until: float | None) -> Games:
+    if until is None or g.mastery is None:
+        return g
+    return dataclasses.replace(g, mastery=g.mastery[g.mastery["time"] < until].reset_index(drop=True))
+
+
+def computed_mastery(g: Games, hist: History, until: float | None = None) -> tuple[np.ndarray, dict]:
+    info = calibrate_points_per_game(snapshots_before(g, until))
     games = hist.n_champ.astype(np.float64)
     if info["used"]:
         lifetime = lifetime_experience(g, hist, info["points_per_game"])
@@ -76,7 +83,8 @@ def learning_players(g: Games) -> np.ndarray:
     return players
 
 
-def learn_mastery(g: Games, inits=None):
+def learn_mastery(g: Games, inits=None, until: float | None = None):
+    g = snapshots_before(g, until)
     players = learning_players(g)
     if not len(players):
         return None, {"used": False, "reason": "no mastery snapshot of a player with a complete history"}
