@@ -2,145 +2,185 @@
 
 ## Data
 
-- games: 190861
-- players: 76572
+- games: 234734
+- players: 90689
 - champions: 173
-- days covered: 82.61
-- blue win rate: 0.4723
+- days covered: 83.58
+- blue win rate: 0.4729
 - games per player median: 3
-- games per player p90: 66
-- games per player max: 998
-- players with 20 games or more: 16652
-- slots with a previous game: 0.9599
-- slots after a break over 2h: 0.4207
-- slots after 0 1 2 3plus losses: 0.5041, 0.2556, 0.1236, 0.1167
-- slots first game on the champion: 0.2271
-- slots with rank lp: 0.01331
-- slots with a complete history: 0.2144
-- matches stored: 193131
-- remakes excluded: 2150
-- population players: 11858
-- population players synced: 1446
-- ladder snapshot days: 4
+- games per player p90: 69
+- games per player max: 1025
+- players with 20 games or more: 20298
+- slots with a previous game: 0.9614
+- slots after a break over 2h: 0.4135
+- slots after 0 1 2 3plus losses: 0.504, 0.2553, 0.1235, 0.1172
+- slots first game on the champion: 0.2233
+- slots with rank lp: 0.01783
+- slots with a complete history: 0.2335
+- matches stored: 237573
+- remakes excluded: 2701
+- population players: 12106
+- population players synced: 1977
+- ladder snapshot days: 5
 - first ladder snapshot: 2026-11-28
 
-Split in time order: warm-up 57258, training 95430, test 38173 games. The three chains are learned on the warm-up and training games, the match network on the training games, and everything is evaluated on the test games.
+Split in time order: warm-up 70420, training 117367, test 46947 games. The three chains are learned on the warm-up and training games, the match network on the training games, and everything is evaluated on the test games.
 
 ## S: skill (TrueSkill state space model)
 
 - S(i,n) = A_s S(i,n-1) + noise(Q_s), S(i,1) ~ N(0, Sigma0); P(Y=1) = sigmoid(S_blue - S_red)
-- A_s = 0.9779, Q_s = 0.000977, Sigma0 = 0.0381
-- EM: 3 restarts, final log-likelihood -105583.7, -105683.2, -105594.9 (iterations 38, 61, 100)
-- Check: rank correlation between the skill before the game and the LP, 0.258 on 25396 slots
+- A_s = 0.9782, Q_s = 0.000978, Sigma0 = 0.0383
+- EM: 3 restarts, final log-likelihood -129835.4, -129955.9, -129845.6 (iterations 37, 57, 100)
+- Check: rank correlation between the skill before the game and the LP, 0.264 on 41864 slots
 
 ## Z: form (hidden Markov model)
 
 - pi_z (start of a session: first game or more than 2 hours since the last one): normal 0.659, tilted 0.341
-- A_z: P(tilted | normal before) = 0.332, P(tilted | tilted before) = 0.392
-- EM: 5 restarts, final log-likelihood -4390958.4, -4391095.4, -4391123.0, -4391045.5, -4391043.9 (iterations 58, 50, 74, 137, 64)
-- P(tilted) before a game (forward): mean 0.348, 5th to 95th percentile 0.335 to 0.381
+- A_z: P(tilted | normal before) = 0.333, P(tilted | tilted before) = 0.395
+- EM: 5 restarts, final log-likelihood -5400347.9, -5400536.5, -5400575.1, -5400470.1, -5400461.8 (iterations 58, 51, 73, 136, 65)
+- P(tilted) before a game (forward): mean 0.348, 5th to 95th percentile 0.335 to 0.383
 
 | Emission | Level | P(level / normal) | P(level / tilted) |
 |---|---|---|---|
 | gold | low | 0.218 | 0.549 |
-| gold | middle | 0.348 | 0.305 |
+| gold | middle | 0.348 | 0.306 |
 | gold | high | 0.434 | 0.145 |
-| result | loss | 0.510 | 0.480 |
-| result | win | 0.490 | 0.520 |
+| result | loss | 0.511 | 0.480 |
+| result | win | 0.489 | 0.520 |
 | deaths | low | 0.457 | 0.102 |
 | deaths | middle | 0.358 | 0.287 |
-| deaths | high | 0.185 | 0.612 |
+| deaths | high | 0.185 | 0.611 |
 
-Viterbi decoding: share of slots decoded tilted 0.3115, episodes 459729, mean episode length 1.293
+Viterbi decoding: share of slots decoded tilted 0.3116, episodes 563006, mean episode length 1.299
 
 ## M: champion mastery (state space model)
 
 - Hidden M(i,c,n) = lifetime games of player i on champion c before game n; at each game on the champion M(n+1) = A_m M(n) + b_m + noise(Q_m)
 - Observation: mastery points at a snapshot taken before game n = C_m M(i,c,n) + noise(R_m), so C_m is the number of mastery points per game
-- A_m = 1.0000, b_m = 1.000, C_m = 1128.5, Q_m = 0.0000, R_m = 4.445e+06 (sd 2108 points), mu0 = 0.00, Sigma0 = 90111.9 (sd 300.2 games)
-- Learned on 1434 players with a complete history (55234 snapshots)
-- EM: 3 restarts, final log-likelihood -720494.6, -726604.6, -729218.1 (iterations 301, 301, 301)
-- Direct calibration for comparison: 1131 points per game on 13299 player-champion pairs (580 players)
+- A_m = 1.0000, b_m = 1.000, C_m = 1250.5, Q_m = 0.0000, R_m = 1e+06 (sd 1000 points), mu0 = 0.00, Sigma0 = 70772.5 (sd 266.0 games)
+- Learned on 746 players with a complete history (21645 snapshots)
+- EM: 3 restarts, final log-likelihood -306053.3, -306155.1, -305926.9 (iterations 5, 5, 5)
 
 ## Match network (P, T, Y)
 
 Validation log-loss (last 20% of the training games) of the candidate functions:
 
-- P linear, Y logistic: 0.6769
-- P linear, Y random forest: 0.6781
-- P mastery bins, Y logistic: 0.6766
-- P mastery bins, Y random forest: 0.6805
+- P linear, Y logistic: 0.6763
+- P linear, Y random forest: 0.6769
+- P mastery bins, Y logistic: 0.6760
+- P mastery bins, Y random forest: 0.6800
 
 Selected: Full model, P mastery bins, Y logistic.
 
 Weights of the linear model (P = w_S S + w_Z P(tilted) + w_M M, T = sum over the team, Y = sigmoid(w_D D + T_blue - T_red + blue side)):
 
-- D: 0.6770
-- S: 1.0901
-- M: 0.0447
-- Z: -0.4379
-- blue side: -0.0017
-- One player surely tilted instead of surely normal: -10.77 win probability points (compare with the spread of P(tilted) above)
+- D: 0.6900
+- S: 1.0887
+- M: 0.0477
+- Z: -0.3845
+- blue side: 0.0043
+- One player surely tilted instead of surely normal: -9.50 win probability points (compare with the spread of P(tilted) above)
 
 Mastery effect (P with mastery bins), reference: 100+ games:
 
 | Lifetime games on the champion | Logit | Win probability points |
 |---|---|---|
-| 0 games | -0.278 | -6.90 |
-| 1-4 games | -0.193 | -4.80 |
-| 5-19 games | -0.120 | -2.99 |
-| 20-99 games | -0.059 | -1.48 |
+| 0 games | -0.291 | -7.22 |
+| 1-4 games | -0.203 | -5.05 |
+| 5-19 games | -0.126 | -3.14 |
+| 20-99 games | -0.067 | -1.67 |
 
 ## Prediction of the test games
 
 | Model | Log-loss | Accuracy | Brier | AUC |
 |---|---|---|---|---|
-| TrueSkill alone (no draft) | 0.6909 | 0.5254 | 0.2489 | 0.5340 |
-| D only | 0.6877 | 0.5441 | 0.2473 | 0.5529 |
-| D + S | 0.6859 | 0.5474 | 0.2464 | 0.5622 |
-| D + S + M | 0.6789 | 0.5660 | 0.2430 | 0.5916 |
-| D + S + M + Z | 0.6789 | 0.5656 | 0.2430 | 0.5916 |
-| D + S + A (computed mastery, no SSM) | 0.6789 | 0.5658 | 0.2430 | 0.5916 |
-| D + S + M + Z (placebo order) | 0.6789 | 0.5652 | 0.2429 | 0.5917 |
-| Full model, P linear, Y logistic | 0.6789 | 0.5656 | 0.2430 | 0.5916 |
-| Full model, P linear, Y random forest | 0.6794 | 0.5650 | 0.2432 | 0.5897 |
-| Full model, P mastery bins, Y logistic | 0.6789 | 0.5652 | 0.2430 | 0.5908 |
-| Full model, P mastery bins, Y random forest | 0.6826 | 0.5585 | 0.2448 | 0.5783 |
+| TrueSkill alone (no draft) | 0.6907 | 0.5276 | 0.2488 | 0.5358 |
+| D only | 0.6874 | 0.5422 | 0.2471 | 0.5536 |
+| D + S | 0.6854 | 0.5504 | 0.2461 | 0.5642 |
+| D + S + M | 0.6781 | 0.5705 | 0.2426 | 0.5944 |
+| D + S + M + Z | 0.6780 | 0.5708 | 0.2425 | 0.5945 |
+| D + S + A (computed mastery, no SSM) | 0.6773 | 0.5701 | 0.2422 | 0.5967 |
+| D + S + M + Z (placebo order) | 0.6779 | 0.5709 | 0.2425 | 0.5948 |
+| Full model, P linear, Y logistic | 0.6780 | 0.5708 | 0.2425 | 0.5945 |
+| Full model, P linear, Y random forest | 0.6784 | 0.5697 | 0.2427 | 0.5931 |
+| Full model, P mastery bins, Y logistic | 0.6778 | 0.5684 | 0.2424 | 0.5944 |
+| Full model, P mastery bins, Y random forest | 0.6813 | 0.5629 | 0.2442 | 0.5832 |
 
 Log-loss gain (positive = better), paired bootstrap 95% interval:
 
 | Comparison | Gain | Interval |
 |---|---|---|
-| D + S vs D only | 0.0018 | [0.0013, 0.0024] |
-| D + S + M vs D + S | 0.0070 | [0.0056, 0.0083] |
+| D + S vs D only | 0.0020 | [0.0015, 0.0026] |
+| D + S + M vs D + S | 0.0073 | [0.0060, 0.0085] |
 | D + S + M + Z vs D + S + M | 0.0000 | [-0.0001, 0.0001] |
-| SSM mastery M vs computed mastery A | -0.0000 | [-0.0000, 0.0000] |
-| Real order vs placebo order | -0.0000 | [-0.0002, 0.0001] |
-| Selected model vs D only | 0.0088 | [0.0074, 0.0101] |
+| SSM mastery M vs computed mastery A | -0.0008 | [-0.0016, -0.0000] |
+| Real order vs placebo order | -0.0001 | [-0.0003, 0.0000] |
+| Selected model vs D only | 0.0096 | [0.0083, 0.0108] |
 
 Gain over the draft alone:
 
 | Comparison | Gain | Interval |
 |---|---|---|
-| TrueSkill alone (no draft) | -0.0032 | [-0.0045, -0.0019] |
-| D + S | 0.0018 | [0.0013, 0.0024] |
-| D + S + M | 0.0088 | [0.0074, 0.0102] |
-| D + S + M + Z | 0.0088 | [0.0074, 0.0102] |
-| D + S + A (computed mastery, no SSM) | 0.0088 | [0.0074, 0.0102] |
-| D + S + M + Z (placebo order) | 0.0089 | [0.0074, 0.0102] |
-| Full model, P linear, Y logistic | 0.0088 | [0.0074, 0.0102] |
-| Full model, P linear, Y random forest | 0.0083 | [0.0072, 0.0094] |
-| Full model, P mastery bins, Y logistic | 0.0088 | [0.0074, 0.0101] |
-| Full model, P mastery bins, Y random forest | 0.0051 | [0.0043, 0.0059] |
+| TrueSkill alone (no draft) | -0.0033 | [-0.0044, -0.0021] |
+| D + S | 0.0020 | [0.0015, 0.0026] |
+| D + S + M | 0.0093 | [0.0080, 0.0106] |
+| D + S + M + Z | 0.0094 | [0.0080, 0.0106] |
+| D + S + A (computed mastery, no SSM) | 0.0101 | [0.0089, 0.0114] |
+| D + S + M + Z (placebo order) | 0.0095 | [0.0081, 0.0107] |
+| Full model, P linear, Y logistic | 0.0094 | [0.0080, 0.0106] |
+| Full model, P linear, Y random forest | 0.0090 | [0.0079, 0.0100] |
+| Full model, P mastery bins, Y logistic | 0.0096 | [0.0083, 0.0108] |
+| Full model, P mastery bins, Y random forest | 0.0061 | [0.0053, 0.0068] |
+
+## Selection check
+
+The tracked players are those of the Master+ ladder at the end of the period, so they won more than the others. Two indicators absorb this selection: tracked (the player is in the ladder at a snapshot) and complete (their history is complete at that game). They are known only after the period, so they are not inputs of the graph; they only check how much of each gain is selection. The two indicators alone add 0.0124 [0.0113, 0.0136] to the draft.
+
+| Part added | Gain without the indicators | Gain with the indicators |
+|---|---|---|
+| skill (to D) | 0.0020 [0.0015, 0.0026] | 0.0015 [0.0010, 0.0019] |
+| mastery (to D + S) | 0.0073 [0.0060, 0.0085] | 0.0029 [0.0020, 0.0036] |
+| form (to D + S + M) | 0.0000 [-0.0001, 0.0001] | 0.0001 [-0.0000, 0.0002] |
 
 ## Form and losing streaks (test games)
 
 | Losses in a row | n | Observed win rate | Without Z | With Z | Mean P(tilted) |
 |---|---|---|---|---|---|
-| 0 | 190252 | 0.505 | 0.503 | 0.503 | 0.349 |
-| 1 | 94739 | 0.496 | 0.499 | 0.499 | 0.348 |
-| 2 | 47046 | 0.497 | 0.498 | 0.498 | 0.348 |
-| 3+ | 46374 | 0.493 | 0.494 | 0.494 | 0.348 |
+| 0 | 234134 | 0.505 | 0.503 | 0.503 | 0.349 |
+| 1 | 116480 | 0.496 | 0.500 | 0.500 | 0.349 |
+| 2 | 58058 | 0.495 | 0.497 | 0.498 | 0.349 |
+| 3+ | 57138 | 0.494 | 0.493 | 0.493 | 0.348 |
+
+## Success rate by confidence (test games)
+
+Test games grouped by the probability given to the favourite; how often the favourite won.
+
+| Probability of the favourite | Games | Mean prediction | Favourite won | 95% interval |
+|---|---|---|---|---|
+| 50 to 51% | 4082 | 50.5% | 49.4% | [47.9, 51.0] |
+| 51 to 52% | 4010 | 51.5% | 52.3% | [50.8, 53.9] |
+| 52 to 53% | 3879 | 52.5% | 51.1% | [49.5, 52.6] |
+| 53 to 54% | 3850 | 53.5% | 53.3% | [51.7, 54.9] |
+| 54 to 55% | 3653 | 54.5% | 53.4% | [51.8, 55.0] |
+| 55 to 56% | 3410 | 55.5% | 54.9% | [53.2, 56.5] |
+| 56 to 57% | 3254 | 56.5% | 56.2% | [54.5, 57.9] |
+| 57 to 58% | 3056 | 57.5% | 57.3% | [55.6, 59.1] |
+| 58 to 59% | 2737 | 58.5% | 59.2% | [57.3, 61.0] |
+| 59 to 60% | 2490 | 59.5% | 60.8% | [58.8, 62.7] |
+| 60 to 61% | 2084 | 60.5% | 60.7% | [58.5, 62.7] |
+| 61 to 62% | 1901 | 61.5% | 61.2% | [59.0, 63.4] |
+| 62 to 63% | 1652 | 62.5% | 59.0% | [56.6, 61.4] |
+| 63 to 64% | 1411 | 63.5% | 62.7% | [60.1, 65.1] |
+| 64 to 65% | 1116 | 64.5% | 64.2% | [61.4, 67.0] |
+| 65 to 66% | 988 | 65.5% | 65.9% | [62.9, 68.8] |
+| 66 to 67% | 832 | 66.5% | 68.5% | [65.3, 71.6] |
+| 67 to 68% | 639 | 67.5% | 70.0% | [66.3, 73.4] |
+| 68 to 69% | 512 | 68.5% | 67.4% | [63.2, 71.3] |
+| 69 to 70% | 390 | 69.5% | 69.7% | [65.0, 74.1] |
+| 70 to 71% | 304 | 70.5% | 70.4% | [65.0, 75.2] |
+| 71 to 72% | 199 | 71.5% | 66.8% | [60.0, 73.0] |
+| 72 to 73% | 156 | 72.5% | 74.4% | [67.0, 80.6] |
+| 73% or more | 342 | 75.2% | 72.5% | [67.6, 77.0] |
 
 ## Experiment 1: accuracy of each network
 
@@ -148,30 +188,30 @@ The chains are learned once. For each combination, the player function (P master
 
 | Network | Y function | Accuracy | 95% interval | Gain vs draft | 95% interval | Log-loss | AUC |
 |---|---|---|---|---|---|---|---|
-| draft | logistic | 0.5441 | [0.5390, 0.5496] | +0.0000 | [+0.0000, +0.0000] | 0.6877 | 0.5529 |
-| draft + skill | logistic | 0.5474 | [0.5429, 0.5524] | +0.0033 | [-0.0004, +0.0071] | 0.6859 | 0.5622 |
-| draft + form | logistic | 0.5444 | [0.5398, 0.5496] | +0.0003 | [-0.0008, +0.0015] | 0.6877 | 0.5529 |
-| draft + mastery | logistic | 0.5627 | [0.5581, 0.5678] | +0.0186 | [+0.0138, +0.0239] | 0.6817 | 0.5812 |
-| draft + skill + form | logistic | 0.5494 | [0.5448, 0.5543] | +0.0053 | [+0.0017, +0.0091] | 0.6859 | 0.5622 |
-| draft + skill + mastery | logistic | 0.5648 | [0.5602, 0.5698] | +0.0207 | [+0.0157, +0.0258] | 0.6790 | 0.5907 |
-| draft + form + mastery | logistic | 0.5626 | [0.5580, 0.5680] | +0.0186 | [+0.0134, +0.0238] | 0.6817 | 0.5813 |
-| draft + skill + form + mastery | logistic | 0.5652 | [0.5605, 0.5704] | +0.0211 | [+0.0161, +0.0263] | 0.6789 | 0.5908 |
-| draft | random forest | 0.5375 | [0.5326, 0.5425] | +0.0000 | [+0.0000, +0.0000] | 0.6899 | 0.5451 |
-| draft + skill | random forest | 0.5448 | [0.5401, 0.5501] | +0.0072 | [+0.0027, +0.0116] | 0.6868 | 0.5575 |
-| draft + form | random forest | 0.5427 | [0.5378, 0.5482] | +0.0052 | [+0.0004, +0.0095] | 0.6881 | 0.5524 |
-| draft + mastery | random forest | 0.5561 | [0.5514, 0.5609] | +0.0186 | [+0.0136, +0.0232] | 0.6837 | 0.5738 |
-| draft + skill + form | random forest | 0.5488 | [0.5439, 0.5540] | +0.0112 | [+0.0067, +0.0162] | 0.6864 | 0.5608 |
-| draft + skill + mastery | random forest | 0.5586 | [0.5537, 0.5638] | +0.0211 | [+0.0160, +0.0256] | 0.6825 | 0.5784 |
-| draft + form + mastery | random forest | 0.5548 | [0.5499, 0.5597] | +0.0173 | [+0.0121, +0.0216] | 0.6840 | 0.5729 |
-| draft + skill + form + mastery | random forest | 0.5585 | [0.5539, 0.5634] | +0.0210 | [+0.0161, +0.0258] | 0.6826 | 0.5783 |
+| draft | logistic | 0.5422 | [0.5375, 0.5470] | +0.0000 | [+0.0000, +0.0000] | 0.6874 | 0.5536 |
+| draft + skill | logistic | 0.5504 | [0.5459, 0.5552] | +0.0082 | [+0.0046, +0.0118] | 0.6854 | 0.5642 |
+| draft + form | logistic | 0.5427 | [0.5378, 0.5474] | +0.0005 | [-0.0004, +0.0015] | 0.6874 | 0.5536 |
+| draft + mastery | logistic | 0.5642 | [0.5593, 0.5684] | +0.0220 | [+0.0167, +0.0262] | 0.6807 | 0.5844 |
+| draft + skill + form | logistic | 0.5504 | [0.5459, 0.5552] | +0.0082 | [+0.0047, +0.0118] | 0.6853 | 0.5643 |
+| draft + skill + mastery | logistic | 0.5699 | [0.5655, 0.5739] | +0.0277 | [+0.0229, +0.0323] | 0.6778 | 0.5942 |
+| draft + form + mastery | logistic | 0.5646 | [0.5598, 0.5688] | +0.0224 | [+0.0173, +0.0267] | 0.6807 | 0.5845 |
+| draft + skill + form + mastery | logistic | 0.5684 | [0.5640, 0.5726] | +0.0263 | [+0.0216, +0.0307] | 0.6778 | 0.5944 |
+| draft | random forest | 0.5359 | [0.5313, 0.5405] | +0.0000 | [+0.0000, +0.0000] | 0.6894 | 0.5445 |
+| draft + skill | random forest | 0.5456 | [0.5410, 0.5502] | +0.0097 | [+0.0055, +0.0140] | 0.6864 | 0.5591 |
+| draft + form | random forest | 0.5405 | [0.5357, 0.5451] | +0.0047 | [+0.0006, +0.0087] | 0.6877 | 0.5523 |
+| draft + mastery | random forest | 0.5570 | [0.5523, 0.5614] | +0.0211 | [+0.0166, +0.0253] | 0.6828 | 0.5767 |
+| draft + skill + form | random forest | 0.5473 | [0.5428, 0.5517] | +0.0114 | [+0.0076, +0.0157] | 0.6860 | 0.5614 |
+| draft + skill + mastery | random forest | 0.5629 | [0.5582, 0.5671] | +0.0270 | [+0.0222, +0.0314] | 0.6813 | 0.5832 |
+| draft + form + mastery | random forest | 0.5590 | [0.5544, 0.5635] | +0.0231 | [+0.0188, +0.0272] | 0.6830 | 0.5762 |
+| draft + skill + form + mastery | random forest | 0.5629 | [0.5582, 0.5670] | +0.0270 | [+0.0226, +0.0312] | 0.6813 | 0.5832 |
 
 What each part brings to the full network (logistic Y), measured two ways: removed and the network fitted again (the rows above), or kept in the fitted network with its values shuffled between the test matches (permutation, no refit).
 
 | Part | Accuracy drop, refit | Accuracy drop, permutation | Log-loss increase, refit | Log-loss increase, permutation |
 |---|---|---|---|---|
-| skill | +0.0026 | +0.0075 | +0.0028 | +0.0050 |
-| form | +0.0004 | +0.0000 | +0.0000 | +0.0001 |
-| mastery | +0.0158 | +0.0319 | +0.0069 | +0.0154 |
+| skill | +0.0039 | +0.0091 | +0.0029 | +0.0053 |
+| form | -0.0014 | -0.0011 | +0.0000 | +0.0000 |
+| mastery | +0.0180 | +0.0313 | +0.0076 | +0.0155 |
 
 ## Experiment 2: form and player function
 
@@ -179,75 +219,75 @@ Player function P = w_S S + w_Z Z + w_M M (P mastery bins, Y logistic) of 2000 p
 
 | Form | P normal | P tilted | Difference | Team win probability points | Realistic change (points) |
 |---|---|---|---|---|---|
-| form HMM | -0.083 [-0.090, -0.074] | -0.544 [-0.893, -0.281] | -0.461 [-0.813, -0.204] | -11.32 [-19.28, -5.08] | -0.53 [-0.94, -0.24] |
-| placebo order | -0.082 [-0.090, -0.075] | -0.388 [-0.547, -0.259] | -0.306 [-0.460, -0.180] | -7.58 [-11.31, -4.50] | -0.75 [-1.14, -0.45] |
+| form HMM | -0.090 [-0.098, -0.082] | -0.502 [-0.751, -0.266] | -0.412 [-0.657, -0.186] | -10.16 [-15.85, -4.65] | -0.50 [-0.79, -0.22] |
+| placebo order | -0.090 [-0.097, -0.082] | -0.355 [-0.499, -0.239] | -0.265 [-0.408, -0.152] | -6.58 [-10.07, -3.78] | -0.64 [-0.99, -0.37] |
 
-Real matches: in each of the 38173 test matches, one player drawn at random goes from Z = 0 to Z = 1 (or from the 5th to the 95th percentile of P(tilted)); mean change of the win probability of their team, in points, the rest of the match unchanged.
+Real matches: in each of the 46947 test matches, one player drawn at random goes from Z = 0 to Z = 1 (or from the 5th to the 95th percentile of P(tilted)); mean change of the win probability of their team, in points, the rest of the match unchanged.
 
 | Form | Z from 0 to 1 | 5th to 95th percentile |
 |---|---|---|
-| form HMM | -11.11 [-19.39, -4.94] | -0.52 [-0.91, -0.23] |
-| placebo order | -7.39 [-11.11, -4.36] | -0.73 [-1.10, -0.43] |
+| form HMM | -9.93 [-15.73, -4.51] | -0.48 [-0.76, -0.22] |
+| placebo order | -6.40 [-9.85, -3.67] | -0.62 [-0.96, -0.36] |
 
 ## Experiment 3: champion mastery and win probability
 
-500 mirrored matches built from test games (same draft, so D = 0; same skill and form for the blue and red player of each role). Every red player has 27 games on their champion (the median of the test games); k blue players have x games, the other blue players 27. Interval: 200 bootstrap refits.
+500 mirrored matches built from test games (same draft, so D = 0; same skill and form for the blue and red player of each role). Every red player has 26 games on their champion (the median of the test games); k blue players have x games, the other blue players 26. Interval: 200 bootstrap refits.
 
 P mastery bins, Y logistic: P(blue wins) in %
 
 | Blue players varied | x = 0 | x = 5 | x = 20 | x = 100 | x = 200 |
 |---|---|---|---|---|---|
-| 1 | 44.6 [44.1, 45.0] | 48.5 [48.0, 48.9] | 50.0 [49.7, 50.4] | 51.5 [51.0, 52.0] | 51.5 [51.0, 52.0] |
-| 2 | 39.2 [38.6, 39.9] | 47.0 [46.3, 47.7] | 50.0 [49.7, 50.4] | 53.0 [52.2, 53.6] | 53.0 [52.2, 53.6] |
-| 3 | 34.2 [33.2, 35.1] | 45.5 [44.6, 46.4] | 50.0 [49.7, 50.4] | 54.4 [53.3, 55.3] | 54.4 [53.3, 55.3] |
-| 4 | 29.4 [28.3, 30.5] | 44.0 [42.8, 45.1] | 50.0 [49.7, 50.4] | 55.9 [54.4, 57.0] | 55.9 [54.4, 57.0] |
-| 5 | 25.1 [23.8, 26.3] | 42.5 [41.0, 43.9] | 50.0 [49.7, 50.4] | 57.3 [55.4, 58.7] | 57.3 [55.4, 58.7] |
+| 1 | 44.5 [44.1, 44.9] | 48.7 [48.3, 49.0] | 50.1 [49.8, 50.4] | 51.8 [51.4, 52.2] | 51.8 [51.4, 52.2] |
+| 2 | 39.1 [38.4, 39.8] | 47.2 [46.5, 47.7] | 50.1 [49.8, 50.4] | 53.5 [52.8, 54.2] | 53.5 [52.8, 54.2] |
+| 3 | 33.9 [32.9, 34.9] | 45.7 [44.8, 46.5] | 50.1 [49.8, 50.4] | 55.1 [54.1, 56.1] | 55.1 [54.1, 56.1] |
+| 4 | 29.1 [27.9, 30.2] | 44.3 [43.1, 45.2] | 50.1 [49.8, 50.4] | 56.8 [55.5, 58.1] | 56.8 [55.5, 58.1] |
+| 5 | 24.7 [23.4, 26.0] | 42.8 [41.4, 43.9] | 50.1 [49.8, 50.4] | 58.4 [56.8, 60.0] | 58.4 [56.8, 60.0] |
 
-Same curves with the red team varied instead: largest difference 0.00 points (the blue side term).
+Same curves with the red team varied instead: largest difference 0.26 points (the blue side term).
 
 P linear, Y logistic: P(blue wins) in %
 
 | Blue players varied | x = 0 | x = 5 | x = 20 | x = 100 | x = 200 |
 |---|---|---|---|---|---|
-| 1 | 46.2 [45.9, 46.6] | 48.2 [47.9, 48.6] | 49.6 [49.3, 50.0] | 51.4 [51.0, 51.8] | 52.2 [51.8, 52.6] |
-| 2 | 42.6 [42.1, 43.0] | 46.5 [46.2, 46.9] | 49.3 [49.0, 49.7] | 52.8 [52.4, 53.3] | 54.4 [53.9, 54.8] |
-| 3 | 39.0 [38.4, 39.5] | 44.8 [44.4, 45.2] | 49.0 [48.7, 49.4] | 54.3 [53.8, 54.7] | 56.5 [56.0, 57.1] |
-| 4 | 35.5 [34.8, 36.2] | 43.1 [42.7, 43.6] | 48.7 [48.4, 49.0] | 55.7 [55.2, 56.2] | 58.7 [58.1, 59.3] |
-| 5 | 32.1 [31.4, 33.0] | 41.4 [40.9, 41.9] | 48.3 [48.0, 48.7] | 57.1 [56.5, 57.6] | 60.8 [60.1, 61.5] |
+| 1 | 46.2 [45.9, 46.5] | 48.3 [48.0, 48.6] | 49.8 [49.5, 50.1] | 51.7 [51.4, 52.0] | 52.5 [52.2, 52.8] |
+| 2 | 42.3 [41.9, 42.8] | 46.5 [46.2, 46.9] | 49.5 [49.2, 49.8] | 53.3 [52.9, 53.6] | 54.9 [54.5, 55.3] |
+| 3 | 38.5 [37.9, 39.2] | 44.7 [44.4, 45.1] | 49.2 [48.9, 49.5] | 54.8 [54.4, 55.2] | 57.2 [56.8, 57.7] |
+| 4 | 34.9 [34.1, 35.7] | 43.0 [42.6, 43.4] | 48.9 [48.6, 49.2] | 56.4 [56.0, 56.8] | 59.6 [59.0, 60.1] |
+| 5 | 31.4 [30.5, 32.3] | 41.2 [40.7, 41.8] | 48.6 [48.3, 48.9] | 57.9 [57.5, 58.4] | 61.9 [61.2, 62.5] |
 
-Same curves with the red team varied instead: largest difference 0.08 points (the blue side term).
+Same curves with the red team varied instead: largest difference 0.22 points (the blue side term).
 
 
 ## Form HMM: does Delta help, shared or per-player parameters
 
-Each variant is learned on the warm-up and training games. Next game: log-likelihood of the gold, result and deaths levels of the next game given the previous games (forward algorithm), minus the same without hidden state (each emission drawn from its frequency), in thousandths of a nat per game, on the test games of the players with a complete history (106206 games, 1439 players, intervals: bootstrap over the players). Match: log-loss gain of D + S + M + Z over D + S + M.
+Each variant is learned on the warm-up and training games. Next game: log-likelihood of the gold, result and deaths levels of the next game given the previous games (forward algorithm), minus the same without hidden state (each emission drawn from its frequency), in thousandths of a nat per game, on the test games of the players with a complete history (143568 games, 1964 players, intervals: bootstrap over the players). Match: log-loss gain of D + S + M + Z over D + S + M.
 
 | Variant | Next game (1e-3 nat) | Match log-loss gain | P(tilted) 5th to 95th percentile |
 |---|---|---|---|
-| no Delta | +15.88 [+14.55, +17.28] | 0.0001 [-0.0000, 0.0002] | 0.664 to 0.685 |
-| Delta | +16.25 [+14.88, +17.69] | 0.0000 [-0.0001, 0.0001] | 0.335 to 0.381 |
-| Delta + previous result | +16.28 [+14.93, +17.72] | 0.0001 [-0.0001, 0.0002] | 0.432 to 0.480 |
-| Delta + previous result + gap | +16.29 [+14.93, +17.75] | 0.0001 [-0.0001, 0.0002] | 0.354 to 0.402 |
+| no Delta | +16.32 [+15.05, +17.48] | 0.0001 [-0.0000, 0.0003] | 0.663 to 0.686 |
+| Delta | +16.69 [+15.40, +17.85] | 0.0000 [-0.0001, 0.0001] | 0.335 to 0.383 |
+| Delta + previous result | +16.72 [+15.43, +17.88] | 0.0001 [-0.0001, 0.0002] | 0.431 to 0.479 |
+| Delta + previous result + gap | +16.73 [+15.43, +17.89] | 0.0001 [-0.0001, 0.0002] | 0.355 to 0.406 |
 
 Transitions of 'Delta + previous result' inside a session:
 
 | Previous game | P(tilted / normal before) | P(tilted / tilted before) |
 |---|---|---|
-| after a loss | 0.431 | 0.497 |
-| after a win | 0.422 | 0.484 |
+| after a loss | 0.429 | 0.494 |
+| after a win | 0.420 | 0.485 |
 
 Transitions of 'Delta + previous result + gap' inside a session:
 
 | Previous game | P(tilted / normal before) | P(tilted / tilted before) |
 |---|---|---|
-| after a loss, gap under 1 h | 0.355 | 0.421 |
-| after a loss, gap 1 to 2 h | 0.366 | 0.412 |
-| after a win, gap under 1 h | 0.347 | 0.411 |
-| after a win, gap 1 to 2 h | 0.351 | 0.399 |
+| after a loss, gap under 1 h | 0.355 | 0.423 |
+| after a loss, gap 1 to 2 h | 0.363 | 0.405 |
+| after a win, gap under 1 h | 0.348 | 0.416 |
+| after a win, gap 1 to 2 h | 0.354 | 0.397 |
 
-Per-player parameters ('Delta' variant): Baum-Welch on the training games of each of the 1427 players with at least 30 of them, started from the shared parameters; the prior adds the shared parameters as pseudo-counts. Gain of the next game log-likelihood over the shared parameters, thousandths of a nat per game:
+Per-player parameters ('Delta' variant): Baum-Welch on the training games of each of the 1944 players with at least 30 of them, started from the shared parameters; the prior adds the shared parameters as pseudo-counts. Gain of the next game log-likelihood over the shared parameters, thousandths of a nat per game:
 
-- own parameters: -22.54 [-26.44, -18.91]
-- own parameters, prior of strength 10: -4.80 [-7.12, -2.27]
-- own parameters, prior of strength 50: +4.00 [+2.51, +5.65]
-- own parameters, prior of strength 200: +5.05 [+4.21, +6.02]
+- own parameters: -23.25 [-26.32, -20.34]
+- own parameters, prior of strength 10: -5.20 [-7.19, -3.37]
+- own parameters, prior of strength 50: +3.53 [+2.27, +4.83]
+- own parameters, prior of strength 200: +4.70 [+3.99, +5.43]

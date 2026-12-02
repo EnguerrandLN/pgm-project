@@ -5,7 +5,7 @@ Enguerrand Le Niliot, Wassim Smati, Matheo Vaz, Mikael Tom.
 
 We predict the winner of a ranked game before it starts and measure what each factor adds: the
 draft, the skill of the players, their mastery of the picked champion and their short-term form
-(tilt). The data is about 190,000 ranked solo games of the Master, Grandmaster and Challenger
+(tilt). The data is about 230,000 ranked solo games of the Master, Grandmaster and Challenger
 players of the EUW server (September to December 2026), collected with the Riot API. The proposal
 is [docs/proposal_team_03.pdf](docs/proposal_team_03.pdf).
 
@@ -33,9 +33,9 @@ Real data, test games (the last 20% in time), from [docs/results/real](docs/resu
 
 | Question | Result |
 |---|---|
-| 1. What do skill, mastery and form add to the draft? | accuracy 54.4% with the draft alone, 56.5% with the four parts; mastery brings most of it (+1.9 points), skill +0.3, form nothing |
+| 1. What do skill, mastery and form add to the draft? | accuracy 54.2% with the draft alone, 56.8% with the four parts; mastery brings most of it (+2.2 points), skill +0.8, form nothing |
 | 2. Does tilt exist once skill is accounted for? | the HMM finds a good and a bad state but no persistence; it predicts the next match no better than the placebo order |
-| 3. What does playing a rarely played champion cost? | 0 games on the champion: -6.9 win probability points against 100+ games; 5 players with 0 games against 27: 25% to win |
+| 3. What does playing a rarely played champion cost? | 0 games on the champion: -7.2 win probability points against 100+ games; 5 players with 0 games against 26: 25% to win |
 
 Figures: [experiment 1](docs/results/real/experiment1_accuracy.png),
 [experiment 2](docs/results/real/experiment2_tilt.png),
@@ -46,9 +46,23 @@ Figures: [experiment 1](docs/results/real/experiment1_accuracy.png),
 [docs/results/simulated](docs/results/simulated) holds the same outputs on a simulated league
 whose true values are known (skill, form, mastery): it checks that each box recovers them.
 
-Limitation: the tracked players are those of the Master+ ladder at the end of November, so they
-won more than the others over the whole period; part of the skill and mastery gains comes from
-this selection.
+Every box is learned on the games before the test period only. Limitation: the tracked players
+are those of the Master+ ladder at the end of November, so they won more than the others over the
+whole period; part of the skill and mastery gains comes from this selection: with two indicators
+that absorb it, the log-loss gain of mastery goes from 0.0073 to 0.0029 and that of skill from
+0.0020 to 0.0015 ([selection check](docs/results/real/selection_check.png)). The predicted probabilities are
+calibrated: when the model gives the favourite 70%, it wins about 70% of the time
+([success rate by confidence](docs/results/real/confidence.png)).
+
+## Demo
+
+Open [app/index.html](app/index.html) in a browser (double-click, no install needed). It shows 800
+games of the test period that the model never saw: the draft, and for each player their skill,
+their experience on the champion and their form. It gives the prediction of the full network, how
+it moves when each box of the graph is added, the terms that tip the balance and the draft details.
+Every player can be changed (champion, games on it, skill, P(tilted)) and the prediction is
+recomputed at once. Champion images come from Riot's Data Dragon, so they need an internet
+connection. The data of the page, `app/data.js`, is written by `python run_model.py --app app/data.js`.
 
 ## Quick start
 
@@ -77,6 +91,7 @@ crawl.py            entry point 1: data collection into data/pgm.db
 run_model.py        entry point 2: learns the graph, runs the experiments, writes the results
 pgm_data/           Riot API client, crawler, database schema, champion mastery
 pgm_model/          one file per box of the graph, the pipeline, the experiments, the evaluation
+app/                the demo: index.html and its data (data.js)
 tests/              tests of the crawler and of the inference and learning algorithms
 docs/
   code_guide.md     every program, its equations and its place in the graph

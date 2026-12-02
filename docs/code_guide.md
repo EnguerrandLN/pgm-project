@@ -26,6 +26,8 @@ graph is [final_graph.png](final_graph.png) (source: [final_graph.drawio](final_
 | `pgm_model/form_checks.py` | Form HMM | role of Delta, shared or per-player parameters |
 | `pgm_model/evaluate.py` | | metrics, bootstrap intervals, `results.md`, figures |
 | `pgm_model/simulate.py` | whole graph | a simulated league with known true values |
+| `pgm_model/app_export.py` | Draft, Match BN | writes the data of the demo |
+| `app/index.html` | Draft, Match BN | the demo: prediction of a game, what-if changes |
 | `tests/test_crawler.py` | | tests of the data collection |
 | `tests/test_model.py` | | tests of the inference and learning algorithms |
 
@@ -227,8 +229,9 @@ before the game, $y = C_m M + v$, $v \sim N(0, R_m)$, so $C_m$ is the number of 
 game. The experience before the first game in the data is $M_1 \sim N(0, \Sigma_0)$: with
 $\mu_0 = 0$, before any snapshot the estimate is the number of games seen since the start of the
 data, and the first snapshot corrects it. `learn_mastery` runs `fit_ssm` on the players with a
-complete history (games missing between two snapshots would bias $C_m$), from 3 starting points,
-with $C_m$ started from the points gained over the games played between two snapshots.
+complete history (games missing between two snapshots would bias $C_m$), with the snapshots taken
+before the test period only (`until`), from 3 starting points, with $C_m$ started from the points
+gained over the games played between two snapshots.
 `infer_mastery` is the Kalman filter. `computed_mastery` is the direct computation (points /
 points per game + games since the snapshot), kept to measure what the SSM adds.
 
@@ -260,7 +263,8 @@ python run_model.py --db other.db --out results/other --n-boot 50 --restarts 3
 ```
 
 `--n-boot`: refits of the match network for the error bars of experiments 2 and 3 (200);
-`--restarts`: starting points of the form HMM (5); `--no-placebo` skips the placebo HMM.
+`--restarts`: starting points of the form HMM (5); `--no-placebo` skips the placebo HMM;
+`--app app/data.js` also writes the data of the demo.
 
 ### `pgm_model/pipeline.py`
 
@@ -276,6 +280,12 @@ python run_model.py --db other.db --out results/other --n-boot 50 --restarts 3
 | D + S + M + Z (placebo order) | Z from the HMM learned on the placebo sequences |
 | Full model, P ..., Y ... | D, S, Z, M with each of the four pairs of functions |
 | TrueSkill alone | the prediction of the skill chain, without the draft |
+
+`selection_check` measures how much of each gain comes from the selection of the tracked players
+(the Master+ ladder at the end of the period, who won more than the others): the gains of S, M and
+Z again, with two indicators added to both networks (the player is tracked, their history is
+complete at that game). These indicators are known only after the period, so they are never inputs
+of the graph.
 
 ### `pgm_model/experiments.py`
 
@@ -317,14 +327,18 @@ the filters infer from that player's games. So the experiments only fit the matc
 ### `pgm_model/evaluate.py`
 
 `metrics` (log-loss, accuracy, Brier score, AUC), `paired_bootstrap` (log-loss gain between two
-models on the same test games, 95% interval), `calibration`, `report_lines` and `write_outputs`
-(`results.md`, `results.json`), and the figures:
+models on the same test games, 95% interval), `calibration`, `confidence_table` (test games grouped
+by the probability given to the favourite, 1 point wide, with how often the favourite won and a
+Wilson interval), `report_lines` and `write_outputs` (`results.md`, `results.json`), and the
+figures:
 
 | Output | Produced by | Research question |
 |---|---|---|
 | `results.md`, `results.json` | `evaluate.write_outputs` | all |
 | `gains.png` | `evaluate.plot_gains` | 1 |
 | `calibration.png` | `evaluate.plot_calibration` | 1 |
+| `confidence.png` | `evaluate.plot_confidence` | 1: how often the favourite wins at each predicted probability |
+| `selection_check.png` | `evaluate.plot_selection` | 1, 3: gains with and without the selection indicators |
 | `em_convergence.png` | `evaluate.plot_em` | learning of the chains |
 | `tilt_by_streak.png` | `evaluate.plot_streak` | 2 |
 | `tilt_example.png` | `evaluate.plot_tilt_example` | 2 |
@@ -342,6 +356,30 @@ that lowers gold and raises deaths, favourite champions and mastery points, cham
 and matchmaking on a noisy rating. `SimTruth` keeps the true skills, states and lifetime games,
 so `run_model.py --simulate` checks that each box recovers them (section "Simulation: true
 values" of `results.md`).
+
+## Demo
+
+### `pgm_model/app_export.py`
+
+`run_model.py --app app/data.js` calls `app_data` at the end of the pipeline. It writes, as a
+JavaScript file so the page also opens from the disk: the draft model ($\theta$ of each champion at
+each role, the lane matchup weights, the bias), the weights of four match networks (draft, + skill,
++ mastery, full graph with the selected P function), the champion names and their popularity by
+role, the distribution of the skill and of P(tilted) on the test games, and 800 random test games
+with, for each player, the nodes before the game (S and its standard deviation, P(tilted), lifetime
+games on the champion) and their recent history (previous result, losses in a row, time since the
+previous game). It holds no player or match identifier. Each game also carries the probability
+given by Python, which the page checks against its own computation.
+
+### `app/index.html`
+
+A single page without dependencies. It recomputes everything from the exported weights:
+D(n) from the champions, the player function P(i,n) of each network, T_B - T_R and the logistic Y,
+so any change of champion, games on the champion, skill or P(tilted) gives a new prediction at once.
+Panels: the probability of each side and the real result; the probability given by each of the four
+networks ("the graph, box by box"); the terms of the full network (draft, skill, mastery, form, side)
+in win probability points; the largest draft terms. Filters select the games the model got right or
+wrong, the confident predictions or the games with a first game on a champion.
 
 ## Tests
 
