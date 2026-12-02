@@ -298,24 +298,26 @@ def plot_calibration(plt, out_dir: Path, preds: dict, y: np.ndarray, test: np.nd
 
 
 def plot_confidence(plt, out_dir: Path, results: dict) -> None:
-    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(8, 6.4), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]})
-    for key, label, color, marker in (("full", "full graph", BLUE, "o"), ("draft", "draft only", ORANGE, "s")):
+    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(8, 6.6), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]})
+    series = (("full", "full graph", BLUE, "o", -0.2), ("draft", "draft only", ORANGE, "s", 0.2))
+    for key, label, color, marker, shift in series:
         rows = results["confidence"][key]
         x = np.array([100 * r["predicted"] for r in rows])
         v = np.array([100 * r["favourite_won"] for r in rows])
         err = np.array([v - [100 * r["low"] for r in rows], [100 * r["high"] for r in rows] - v])
         ax.errorbar(x, v, yerr=err, fmt=marker, color=color, capsize=2, elinewidth=1.2, markersize=5, label=label)
-        games = np.array([r["games"] for r in rows], dtype=np.float64)
-        share = 100 * games[::-1].cumsum()[::-1] / games.sum()
-        ax2.plot([100 * r["from"] for r in rows], share, marker=marker, color=color, markersize=4)
+        games = np.array([r["games"] for r in rows])
+        ax2.bar(x + shift, games, width=0.4, color=color)
     top = max(100 * r["high"] for k in ("full", "draft") for r in results["confidence"][k])
     ax.plot([50, top], [50, top], color=INK2, linestyle="--", linewidth=1, label="as often as predicted")
     ax.set_ylabel("Favourite won (%), 95% interval")
     ax.set_title("Success rate by confidence (test games)", loc="left")
     ax.legend(loc="upper left")
+    ax2.set_title("Test games behind each point above (1-point bins; the last one pools the rest)", loc="left",
+                  fontsize=9)
     ax2.set_xlabel("Probability given to the favourite (%)")
-    ax2.set_ylabel("Games at least as\nconfident (%)")
-    ax2.set_ylim(0, 100)
+    ax2.set_ylabel("Test games")
+    ax2.grid(axis="x", visible=False)
     _save(fig, out_dir / "confidence.png")
 
 
