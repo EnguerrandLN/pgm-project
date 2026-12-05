@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 from scipy.special import expit
 
-from .evaluate import AQUA, BLUE, INK, INK2, ORANGE, _save, auc, logloss
+from .evaluate import BLUE, INK, INK2, ORANGE, _save, auc, logloss
 from .match_bn import MatchModel
 
 PARTS = {"S": "skill", "Z": "form", "M": "mastery"}
@@ -83,7 +83,8 @@ def flip_in_real_matches(model: MatchModel, sub: dict, z_key: str, slots, lo: fl
         p = model.predict(sub | {z_key: z})
         return np.where(slots < 5, p, 1.0 - p)
 
-    return 100 * np.array([np.mean(team_win(1.0) - team_win(0.0)), np.mean(team_win(hi) - team_win(lo))])
+    levels = [np.mean(team_win(v)) for v in (0.0, 1.0, lo, hi)]
+    return 100 * np.array([levels[1] - levels[0], levels[3] - levels[2]] + levels)
 
 
 def experiment_tilt(nodes: dict, test, variants: dict, n_states: int = 2000, seed: int = 0) -> dict:
@@ -110,6 +111,9 @@ def experiment_tilt(nodes: dict, test, variants: dict, n_states: int = 2000, see
         out["variants"][name] = {
             "real_matches_win_prob_points": {"value": float(flips[0]), **interval(flips_boot[:, 0])},
             "real_matches_realistic_points": {"value": float(flips[1]), **interval(flips_boot[:, 1])},
+            "real_matches_team_win_prob": {
+                label: {"value": float(flips[i]), **interval(flips_boot[:, i])}
+                for i, label in ((2, "Z = 0"), (3, "Z = 1"), (4, "5th percentile"), (5, "95th percentile"))},
             "normal": {"value": float(main[0]), **interval(boot[:, 0])},
             "tilted": {"value": float(main[1]), **interval(boot[:, 1])},
             "difference": {"value": float(main[2]), **interval(boot[:, 2])},
@@ -221,9 +225,12 @@ def experiment_lines(ex: dict) -> list[str]:
     lines += ["", f"Real matches: in each of the {t['real_matches']} test matches, one player drawn at random goes "
                   "from Z = 0 to Z = 1 (or from the 5th to the 95th percentile of P(tilted)); mean change of the win "
                   "probability of their team, in points, the rest of the match unchanged.", "",
-              "| Form | Z from 0 to 1 | 5th to 95th percentile |", "|---|---|---|"]
+              "| Form | Team win probability, Z = 0 (%) | Team win probability, Z = 1 (%) | Z from 0 to 1 | "
+              "5th to 95th percentile |", "|---|---|---|---|---|"]
     for name, v in t["variants"].items():
-        lines.append(f"| {name} | {_ci(v['real_matches_win_prob_points'], '{:.2f}')} | "
+        levels = v.get("real_matches_team_win_prob", {})
+        cells = [_ci(levels[k], "{:.2f}") if k in levels else "-" for k in ("Z = 0", "Z = 1")]
+        lines.append(f"| {name} | {cells[0]} | {cells[1]} | {_ci(v['real_matches_win_prob_points'], '{:.2f}')} | "
                      f"{_ci(v['real_matches_realistic_points'], '{:.2f}')} |")
 
     m = ex["mastery"]
@@ -273,48 +280,42 @@ def plot_accuracy(plt, out_dir: Path, ex: dict) -> None:
     _save(fig, out_dir / "experiment1_accuracy.png")
 
 
+def _paired_bars(ax, names, get, fmt) -> None:
+    x = np.arange(len(names))
+    for j, (color, label) in enumerate(((BLUE, "not tilted (Z = 0)"), (ORANGE, "tilted (Z = 1)"))):
+        rows = [get(n, j) for n in names]
+        vals = np.array([r["value"] for r in rows])
+        lo, hi = np.array([r["low"] for r in rows]), np.array([r["high"] for r in rows])
+        pos = x + (j - 0.5) * 0.34
+        ax.bar(pos, vals, width=0.32, color=color, label=label, yerr=[vals - lo, hi - vals],
+               error_kw={"ecolor": INK2, "capsize": 3, "linewidth": 1})
+        for p, v, l, h in zip(pos, vals, lo, hi):
+            ax.annotate(fmt(v), (p, l if v < 0 else h), xytext=(0, -13 if v < 0 else 4),
+                        textcoords="offset points", ha="center", color=INK)
+    ax.axhline(0, color=INK2, linewidth=0.8)
+    ax.margins(y=0.2)
+    ax.grid(axis="x", visible=False)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2)
+
+
 def plot_tilt(plt, out_dir: Path, ex: dict) -> None:
     variants = ex["tilt"]["variants"]
     names = list(variants)
-    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(12, 4.6), gridspec_kw={"width_ratios": [1, 1.2]})
-    x = np.arange(len(names))
-    for j, (state, color, label) in enumerate((("normal", BLUE, "not tilted (Z = 0)"),
-                                               ("tilted", ORANGE, "tilted (Z = 1)"))):
-        vals = np.array([variants[n][state]["value"] for n in names])
-        err = np.array([vals - [variants[n][state]["low"] for n in names],
-                        [variants[n][state]["high"] for n in names] - vals])
-        pos = x + (j - 0.5) * 0.34
-        ax.bar(pos, vals, width=0.32, color=color, label=label, yerr=err,
-               error_kw={"ecolor": INK2, "capsize": 3, "linewidth": 1})
-        for p, v, lo, hi in zip(pos, vals, vals - err[0], vals + err[1]):
-            ax.annotate(f"{v:.2f}", (p, lo if v < 0 else hi), xytext=(0, -13 if v < 0 else 4),
-                        textcoords="offset points", ha="center", color=INK)
-    ax.axhline(0, color=INK2, linewidth=0.8)
-    ax.set_xticks(x, names)
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(12, 4.8))
+    _paired_bars(ax, names, lambda n, j: variants[n][("normal", "tilted")[j]], lambda v: f"{v:.2f}")
+    ax.set_xticks(np.arange(len(names)), names)
     ax.set_ylabel("Player function P (logit), mean over player states")
     ax.set_title("Experiment 2: player function, not tilted vs tilted", loc="left")
-    ax.margins(y=0.2)
-    ax.grid(axis="x", visible=False)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=2)
 
-    rows, labels = [], []
-    for n in names:
-        lo, hi = variants[n]["p_tilted_5_and_95_percentiles"]
-        rows += [variants[n]["team_win_prob_points"], variants[n]["real_matches_win_prob_points"],
-                 variants[n]["real_matches_realistic_points"]]
-        labels += [f"{n}, even match: Z from 0 to 1", f"{n}, real matches: Z from 0 to 1",
-                   f"{n}, real matches: P(tilted) {lo:.2f} to {hi:.2f}"]
-    yk = np.arange(len(rows))[::-1]
-    vals = np.array([r["value"] for r in rows])
-    err = np.array([vals - [r["low"] for r in rows], [r["high"] for r in rows] - vals])
-    colors = [ORANGE if "Z from" in lab else AQUA for lab in labels]
-    for yy, v, e0, e1, c in zip(yk, vals, err[0], err[1], colors):
-        ax2.errorbar(v, yy, xerr=[[e0], [e1]], fmt="o", color=c, capsize=3, elinewidth=1.5, markersize=7)
-    ax2.axvline(0, color=INK2, linewidth=0.8)
-    ax2.set_yticks(yk, labels)
-    ax2.set_xlabel("Win probability points of the team")
-    ax2.set_title("Win probability of the player's team, 95% intervals", loc="left")
-    ax2.grid(axis="y", visible=False)
+    _paired_bars(ax2, names, lambda n, j: variants[n]["real_matches_team_win_prob"][f"Z = {j}"],
+                 lambda v: f"{v:.1f}%")
+    d = [variants[n]["real_matches_win_prob_points"] for n in names]
+    ax2.set_xticks(np.arange(len(names)), [f"{n}\nZ = 0 to 1: {r['value']:+.1f} points [{r['low']:.1f}, {r['high']:.1f}]"
+                                           for n, r in zip(names, d)])
+    ax2.axhline(50, color=INK2, linewidth=0.8, linestyle="--")
+    ax2.set_ylim(0, 65)
+    ax2.set_ylabel("Win probability of the player's team (%)")
+    ax2.set_title("Team win probability in the test games, 95% intervals", loc="left")
     _save(fig, out_dir / "experiment2_tilt.png")
 
 
